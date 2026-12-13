@@ -112,6 +112,9 @@ copy_tree() {
     mkdir -p "$2" && cp -R "$1/." "$2/"
 }
 quit_claude() { return 0; }
+# 切换现在会先退 Duet。夹具里没有真客户端，这一条必须 stub，否则本机开着
+# Claude Duet 时，用例会真的去 pkill 用户的 Duet。
+quit_duet() { return 0; }
 lease_revoke() { return 0; }
 open() { printf 'called' > "$FIXTURE/launched"; }
 # 夹具里没有、也不该有真的 claude 进程。用 stub 固定成「没在跑」，

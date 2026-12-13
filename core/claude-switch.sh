@@ -5479,6 +5479,26 @@ claude_app_running() {
     pgrep -f "Claude.app/Contents/MacOS/Claude" >/dev/null 2>&1
 }
 
+# ---------- Claude Duet:只认进程,不进槽位 ----------
+# Claude Duet 是 2026-10 上线的独立 App(Anthropic 内部代号 Aibo,
+# bundle id com.anthropic.aibo.macOS,可执行名 Aibo)。它和桌面版共用同一个
+# claude.ai 账号体系(entitlements 里写着 webcredentials:claude.ai),但登录态
+# 不在用户可达的位置:
+#   · profile 在 ~/Library/Group Containers/Q6L2SF6YDW.com.anthropic.aibo.macOS.v2,
+#     用户态读写都是 Operation not permitted(App Group 保护,不是文件权限);
+#   · Cookies 的 Safe Storage 密钥在独立 keychain access group
+#     Q6L2SF6YDW.com.anthropic.aibo.macOS.v3.shared,security 查不到任何一项。
+# 所以它**不能**像桌面版那样归档成 A–H 槽位,只做两件事:认出来、关掉它。
+#
+# 判据用两条腿:App 目录稳住主路径,可执行名兜住目录被改名安装的情况。
+# **不要**把 duet_running 并进 claude_running —— Duet 是常驻后台客户端,
+# 并进去会让 node_gate 永久判「Claude 正在运行」,节点门禁与切号门禁一起失效
+# (2026-12-12 桌面内嵌 CLI 混进 CLI 判据就是同型翻车)。
+DUET_APP_DIR="Claude Duet.app/Contents/MacOS/"
+duet_running() {
+    pgrep -f "$DUET_APP_DIR" >/dev/null 2>&1 || pgrep -x Aibo >/dev/null 2>&1
+}
+
 # 桌面版内嵌的 Claude Code 进程名也叫 claude,但它是桌面 App 的会话:
 # 命令行里带 App Support 下的 claude-code-fixed 路径,不占终端、也不是用户
 # 装的那套 CLI。混进判据的后果是连锁的(2026-12-12 实测):
@@ -8053,7 +8073,7 @@ PY
 }
 
 status() {
-    local cur="none" a dir size stamp csize cstamp accounts="" extras="" has=""
+    local cur="none" a dir size stamp csize cstamp accounts="" extras="" has="" duet=0
     [ -f "$BASE/current" ] && cur=$(cat "$BASE/current")
     # hasX 对每个槽位都输出 0/1:旧版界面读 hasA..hasD,新版读 accounts 列表,
     # 两边都不能断。多出来的 hasE..hasH 对旧界面是未知字段,直接忽略。
@@ -8076,7 +8096,10 @@ status() {
             has="$has has$a=0"
         fi
     done
-    echo "current=$cur$has accounts=${accounts:-none}$extras"
+    # duet 单独成字段:它不占槽位,但界面要能说「这个客户端现在开着」。
+    # 旧界面读不到这个字段会直接忽略,不影响 hasA..hasH 的兼容链路。
+    duet_running && duet=1
+    echo "current=$cur$has accounts=${accounts:-none}$extras duet=$duet"
 }
 
 quit_claude() {
@@ -8089,6 +8112,31 @@ quit_claude() {
         sleep 1
     done
     return 1
+}
+
+# 退出 Duet。和 quit_claude 的区别:这里**必须**带 pkill 兜底。
+# Duet 是常驻后台客户端(菜单栏图标 + 云端 agent),AppleScript quit 对它不一定
+# 生效;而切号场景里「它没退干净」等于旧账号的会话还挂在外面 —— 那是要拦的。
+# 单独成函数而不是塞进 quit_claude:两者失败语义不同(一个等 15 秒,一个 3 秒内
+# 直接升级信号),混在一起会让切号门禁的耗时和回滚点都说不清。
+quit_duet() {
+    duet_running || return 0
+    osascript -e 'tell application "Claude Duet" to quit' >/dev/null 2>&1
+    local i
+    for i in 1 2 3 4 5 6; do
+        duet_running || return 0
+        sleep 0.5
+    done
+    pkill -TERM -f "$DUET_APP_DIR" 2>/dev/null
+    pkill -TERM -x Aibo 2>/dev/null
+    for i in 1 2 3 4; do
+        duet_running || return 0
+        sleep 0.25
+    done
+    pkill -KILL -f "$DUET_APP_DIR" 2>/dev/null
+    pkill -KILL -x Aibo 2>/dev/null
+    sleep 0.2
+    ! duet_running
 }
 
 # ---------- 运行期看门狗 ----------
@@ -8126,11 +8174,16 @@ watch_incident() {
 # 而它可能压根没开、也可能 pkill 之后还在。现在这行 KILLSTATE 是给界面用的:
 #   was=1 熔断时 Claude 在运行;was=0 本来就没开
 #   still=1 处理完仍在运行(关不掉,保护失败);still=0 已确认退出
+# Duet 另发一行 `DUETSTATE:1|0`:它是后加的客户端,不能塞进 KILLSTATE 的第三段
+# —— 老界面按 `parts.count == 2` 判断,多一段会把 was/still 一起丢掉。
 stop_claude_now() {
-    local reason="$1" kind="${2:-拦截}" was=0 still=0 i
+    local reason="$1" kind="${2:-拦截}" was=0 still=0 duet=0 i
     # was 原来只认桌面 App,于是「终端里开着 Claude Code 被熔断」时界面会写
     # 「本来就没开」。现在三种形态都算在跑。
     claude_running && was=1
+    # Duet 也算「有客户端在裸连」:它是常驻后台 agent,代理断了它自己不会停。
+    # 单独记 duet=1 是给界面用的 —— 只开了 Duet 时不能说「当时 Claude 没开」。
+    duet_running && { was=1; duet=1; }
     if claude_app_running; then
         osascript -e 'tell application "Claude" to quit' >/dev/null 2>&1
         # 只给 1 秒体面退出。这是熔断路径:多等一秒就多一秒裸连重试的机会,
@@ -8162,9 +8215,29 @@ stop_claude_now() {
         pkill -KILL -x claude 2>/dev/null
         pkill -KILL -f "claude-code/cli.js" 2>/dev/null
     fi
-    claude_running && still=1
+    # Duet 一并停掉。熔断场景下它是**最容易漏**的那个:没有聊天窗口要收尾,
+    # 也不走 quit_claude 的路径,代理掉了它还在后台按分钟重试。给它 1 秒体面
+    # 退出,到点直接 TERM→KILL,理由和上面 CLI 那段一样:熔断要的是立刻断。
+    if duet_running; then
+        osascript -e 'tell application "Claude Duet" to quit' >/dev/null 2>&1
+        for i in 1 2 3 4 5; do
+            duet_running || break
+            sleep 0.2
+        done
+        if duet_running; then
+            pkill -TERM -f "$DUET_APP_DIR" 2>/dev/null
+            pkill -TERM -x Aibo 2>/dev/null
+            sleep 0.3
+            duet_running && { pkill -KILL -f "$DUET_APP_DIR" 2>/dev/null; pkill -KILL -x Aibo 2>/dev/null; }
+        fi
+    fi
+    { claude_running || duet_running; } && still=1
     echo "KILLSTATE:$was:$still"
-    watch_log "已停止 Claude:$reason(熔断时在运行=$was, 处理后仍在运行=$still)"
+    # Duet 单独一行,不塞进 KILLSTATE:老界面按 `parts.count == 2` 判断,
+    # 多一段就会被整行忽略、退化成「已自动停止 Claude」这句不带事实的话。
+    # 新界面读这一行把「并关闭了 Claude Duet」写进文案;旧界面直接无视。
+    echo "DUETSTATE:$duet"
+    watch_log "已停止客户端:$reason(熔断时在运行=$was, 处理后仍在运行=$still, 涉及 Duet=$duet)"
     watch_incident "$reason" "$kind"
 }
 
@@ -8763,6 +8836,9 @@ recover_switch_txn() {
         return 1
     }
     if [ "$(txn_get state)" = "launch_attempted" ]; then
+        # 回滚要把两个客户端都退掉再换回旧数据。Duet 退不掉只警告不阻断:
+        # 回滚本身比「Duet 还开着」更要紧,先恢复文件才是对的顺序。
+        quit_duet || echo "WARN:Claude Duet 未能退出，请手动退出后重试"
         quit_claude || { echo "FAIL:无法退出 Claude，保留切换事务现场"; return 1; }
     fi
     directory=$(txn_get txn_dir) || return 1
@@ -8803,7 +8879,7 @@ recover_switch_txn() {
 }
 
 switch_to() {
-    local target cur old_slot directory capture=0 archive_desktop=0 archive_code=0 t0 transaction_info
+    local target cur old_slot directory capture=0 archive_desktop=0 archive_code=0 t0 transaction_info duet_was=0
     target="${1:-}"
     valid_account "$target" || return 1
     if claude_cli_running; then
@@ -8815,6 +8891,12 @@ switch_to() {
     cur="none"; [ -f "$BASE/current" ] && cur=$(cat "$BASE/current")
     case "$cur" in none|[A-H]) ;; *) echo "FAIL:current 内容无效"; return 1 ;; esac
     require_lease_for_launch || return 1
+    # Duet 先退:它不参与槽位(登录态在 App Group 容器里,归档不了),但它和这次
+    # 要换走的账号是同一个 claude.ai 会话 —— 不退就是旧账号挂在外面。
+    # 顺序放在 quit_claude 之前:Duet 最多等 3 秒,退不掉就中止且 Claude 还开着,
+    # 用户损失最小;反过来则要白等 15 秒才报错。
+    duet_running && duet_was=1
+    quit_duet || { echo "FAIL:Claude Duet 未能退出，请手动退出后重试"; return 1; }
     quit_claude || { echo "FAIL:Claude 未能退出，请手动退出后重试"; return 1; }
     if ! transaction_info=$(switch_txn_support init "$target" "$cur"); then
         echo "FAIL:无法创建切换事务"; return 1
@@ -8907,6 +8989,9 @@ switch_to() {
     log "已切换到账号$target 并启动 ($(( $(date +%s) - t0 ))s)"
     if [ "$cur" = "$target" ] && [ "$capture" != "1" ]; then echo "INFO:当前已是账号$target"; fi
     echo "OK:已切换到账号$target ($(( $(date +%s) - t0 ))s)"
+    # Duet 不参与槽位:切号时只把它退出,不恢复、不代开。说清楚,免得用户切完
+    # 发现菜单栏那个图标没了,以为被切坏了。
+    [ "$duet_was" = "1" ] && echo "INFO:Claude Duet 已退出（它不随槽位切换，需要时自己重开）"
     return 0
 }
 
@@ -8926,8 +9011,8 @@ help() {
                        不切节点 / 不动巡检 / 不写 IP 漂移;已有实例时只出报告
   node-apply           把报告里的最优节点切上去并固定(仅门禁允许时)
                        切前须已停守护、切后复查出口国家,不达标自动回滚
-  switch A–H           切换到某个账号并启动 Claude
-  status               当前账号、出口、代理状态的摘要
+  switch A–H           切换到某个账号并启动 Claude(会先退出 Claude Duet,它不占槽位)
+  status               当前账号、出口、代理状态的摘要(duet=1 表示 Claude Duet 在跑)
 
 出问题时
   verdict [报告]       复核一份 checkdetail 报告,给出结论(fail/config 即判违反;全关掉判「未验证」)

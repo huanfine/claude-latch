@@ -69,6 +69,7 @@ class CliSlotTests(unittest.TestCase):
             'log() { printf "%s\\n" "$*" >> "$BASE/test.log"; }',
             'copy_tree() { mkdir -p "$2" && cp -R "$1/." "$2/"; }',
             'quit_claude() { return 0; }',
+            'quit_duet() { return 0; }',
             'open() { :; }',
             'claude_cli_running() { [ "$CLI_RUNNING" = "1" ]; }',
             '''mv() {

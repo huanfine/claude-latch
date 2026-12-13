@@ -89,6 +89,9 @@ copy_tree() {
     mkdir -p "$2" && cp -R "$1/." "$2/"
 }
 quit_claude() { printf 'quit\n' >> "$FIXTURE/calls"; return 0; }
+# 不写 calls：这个文件里有几条用例拿 calls 的**完整序列**做断言，
+# 多一行 quit_duet 会把它们顶红。Duet 的退出顺序在新文件 test_duet_client.py 里测。
+quit_duet() { return 0; }
 open() {
     if [ "$INJECT" = "open_failure" ]; then return 42; fi
     printf 'called' > "$FIXTURE/launched"
@@ -266,6 +269,7 @@ mv() {
         self.seed_cli("A")
         code = r'''
 quit_claude() { printf 'quit\n' >> "$FIXTURE/calls"; }
+quit_duet() { return 0; }
 archive_current() { printf 'archive_current\n' >> "$FIXTURE/calls"; }
 archive_cli() { printf 'archive_cli\n' >> "$FIXTURE/calls"; }
 ''' + self.switch + "\nswitch_to B"

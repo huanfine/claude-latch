@@ -323,6 +323,9 @@ claude_cli_running() {
     if [ "$CLI_DIES" -gt 0 ] && [ "$cli_n" -gt "$CLI_DIES" ]; then return 1; fi
     return 0
 }
+# 夹具里没有 Duet，也不该去问真实进程表：开发机上开着 Claude Duet 时，
+# 真实 duet_running 会把它算进 was/still，把「正常退出」那条用例顶红。
+duet_running() { return 1; }
 osascript() { printf 'osascript %%s\n' "$*" >>"%(tmp)s/calls"; return 0; }
 pkill() { printf 'pkill %%s\n' "$*" >>"%(tmp)s/calls"; return 0; }
 watch_log() { :; }

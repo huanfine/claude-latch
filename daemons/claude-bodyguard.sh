@@ -45,4 +45,12 @@ if [ "$ok" -eq 0 ]; then
         pkill -f 'Claude.app/Contents/MacOS/Claude'
         echo "$(date '+%Y-%m-%d %H:%M:%S') 代理离线(内核或TUN丢失),已自动关闭 Claude" >>"$LOG"
     fi
+    # Claude Duet(独立 App,可执行名 Aibo)同样要停。它是常驻后台的主动 agent,
+    # 没有聊天窗口可收尾,代理掉了会安静地按分钟重试 —— 正是最该拦住的那种。
+    # 匹配用「App 目录 + 可执行名」两条腿,和核心脚本的 duet_running 保持一致。
+    if pgrep -f 'Claude Duet.app/Contents/MacOS/' >/dev/null 2>&1 || pgrep -x Aibo >/dev/null 2>&1; then
+        pkill -f 'Claude Duet.app/Contents/MacOS/' 2>/dev/null
+        pkill -x Aibo 2>/dev/null
+        echo "$(date '+%Y-%m-%d %H:%M:%S') 代理离线(内核或TUN丢失),已自动关闭 Claude Duet" >>"$LOG"
+    fi
 fi

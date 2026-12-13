@@ -50,6 +50,13 @@
 - **不要用 `GEOSITE` / `IP-ASN` 做兜底**。它们依赖客户端内置数据库,库里没有对应条目时 mihomo 会**拒绝加载整份配置**——为了兜底把用户代理搞挂,代价远大于收益。纯 CIDR 不需要任何数据库。
 - **`ip_class()` 的 org 串要先归一(小写、去空格逗号)再匹配**。bash 的 `case` 模式是「词」,模式里的空格和 `&` 会终止词、直接语法错误;模式列表中间也不能夹注释(反斜杠续行会把注释并进同一条命令)。
 
+关于客户端覆盖范围(Claude 桌面版 / Claude Code / Claude Duet):
+
+- **三条判据各自独立,不许合并**:`claude_app_running`(桌面版)、`claude_cli_running`(终端 CLI)、`duet_running`(Claude Duet)。前两者合成 `claude_running`,供 `node_gate`、切号门禁与巡检使用;Duet **不进** `claude_running` —— 它是常驻后台客户端,并进去会让 `node_gate` 永久判「Claude 正在运行」,节点门禁与 `node-apply` 一起永久失效(2026-12-12「桌面内嵌 CLI 混进 CLI 判据」是同型翻车)。
+- **Claude Duet 只能受管,不能归档成槽位**:它是 2026-10 上线的独立 App(bundle `com.anthropic.aibo.macOS`,可执行名 `Aibo`,内部代号 Aibo),profile 在 `~/Library/Group Containers/Q6L2SF6YDW.com.anthropic.aibo.macOS.v2` —— 用户态读写是 `Operation not permitted`;Cookies 的 Safe Storage 密钥在独立 keychain access group(`Q6L2SF6YDW.com.anthropic.aibo.macOS.v3.shared`),`security` 查不到任何项。所以 `accounts/<X>` 那套 `ditto` 目录树对它无效,不要试图绕过。
+- 它只做三件事:认出来(`duet_running`,界面显示「Duet 运行中」)、切号前 `quit_duet`(失败即中止切换,不能带着旧账号会话换槽位)、熔断/保镖时一并停掉。`quit_duet` 单独成函数,不许塞进 `quit_claude`:两者失败语义不同(15 秒等退 vs 3 秒内升级 TERM→KILL)。
+- **`KILLSTATE` 不许加第三段**。老界面按 `parts.count == 2` 判断,多一段会把 was/still 一起丢掉。Duet 的信息走独立的 `DUETSTATE:1|0` 行。守卫在 `tests/test_duet_client.py`(含「凡跑 `switch_to` 的用例必须 stub `quit_duet`」的机械检查 —— 漏 stub 会拿用户本机的 Duet 去 pkill)。
+
 ## 安装步骤
 
 首选引导用户下载 Releases 的 `*-full.dmg`，把「Claude 环境检查器.app」拖入「应用程序」。首次打开时 App 会校验 `Contents/Resources/InstallerPayload/SHA256SUMS`，再以 `installer/install.command --from-app` 安装核心与守护，通过一次管理员授权完成后自动继续检查。完整包不再提供 `INSTALL.command` 或隐藏安装目录；`--from-app` 不复制或编译 App、不结束当前 App、不等待终端输入。

@@ -498,6 +498,11 @@ final class VM: ObservableObject {
     /// 登录状态。Claude 没打开、甚至没登录的时候，界面照样宣称「当前账号」，
     /// 用户会以为自己在用某个账号。改成按运行态说事：没开就是「上次使用」。
     @Published private(set) var claudeRunning = false
+    /// Claude Duet 此刻是否在运行。它**不进槽位**：登录态在
+    /// `~/Library/Group Containers/Q6L2SF6YDW.com.anthropic.aibo.macOS.v2` 里，
+    /// 用户态读写都是 Operation not permitted，Cookies 的 Safe Storage 密钥又在
+    /// 独立 keychain access group —— 归档不了，只做「认出来 + 切号时退出」。
+    @Published private(set) var duetRunning = false
     /// CLI 的启停没有系统通知可订阅，只能低频轮询（见 trackClaudeProcess）。
     private var cliPollTimer: Timer?
     @Published private(set) var isSwitchingClient = false
@@ -577,6 +582,8 @@ final class VM: ObservableObject {
     /// was：熔断那一刻 Claude 在不在跑；still：处理完还在不在跑。
     @Published private(set) var stopWasRunning: Bool?
     @Published private(set) var stopStillRunning: Bool?
+    /// 这次熔断是否也把 Claude Duet 一起关了。老脚本不发第三个字段，保持 false。
+    @Published private(set) var stopIncludedDuet = false
     /// 最近一次熔断的原因原文，标题里只放结论，原因放在横幅里。
     @Published private(set) var stopReason = ""
     /// 拦截历史,最新的在前。脚本写 incidents.log,这里只读。
@@ -962,6 +969,7 @@ final class VM: ObservableObject {
         // 标题还会挂着「已熔断并关闭 Claude」—— 说的是一件已经过去的事。
         stopWasRunning = nil
         stopStillRunning = nil
+        stopIncludedDuet = false
         stopReason = ""
         loadIncidents()
         loadRTT()
@@ -1055,6 +1063,13 @@ final class VM: ObservableObject {
             }
             return
         }
+        // Duet 单独一行，不并进 KILLSTATE：老界面按段数判断，多一段会把
+        // was/still 一起丢掉。老脚本不发这行，stopIncludedDuet 保持 false，
+        // 文案自动退回「已关闭 Claude」，不假装知道 Duet 的事。
+        if line.hasPrefix("DUETSTATE:") {
+            stopIncludedDuet = line.dropFirst("DUETSTATE:".count) == "1"
+            return
+        }
         guard line.hasPrefix("STOP:") else { return }
         let reason = String(line.dropFirst(5))
         stopReason = reason
@@ -1085,7 +1100,8 @@ final class VM: ObservableObject {
     var interceptionShortTitle: String {
         guard let was = stopWasRunning else { return "已自动停止 Claude" }
         if stopStillRunning == true { return "已拦截，但 Claude 没关掉" }
-        return was ? "已拦截并关闭 Claude" : "已拦截（Claude 当时没开）"
+        if !was { return "已拦截（Claude 当时没开）" }
+        return stopIncludedDuet ? "已拦截并关闭 Claude 与 Duet" : "已拦截并关闭 Claude"
     }
 
     private func interceptionHeadline(reason: String) -> String {
@@ -1093,9 +1109,12 @@ final class VM: ObservableObject {
         if stopStillRunning == true {
             return "已拦截，但 Claude 仍在运行，没能关掉：\(reason)"
         }
-        return was
-            ? "已拦截并关闭 Claude：\(reason)"
-            : "已拦截（拦截时 Claude 没有在运行）：\(reason)"
+        if !was { return "已拦截（拦截时 Claude 没有在运行）：\(reason)" }
+        // Duet 是常驻后台 agent，熔断时它往往才是真正在裸连重试的那个，
+        // 所以它被一起关掉这件事必须写出来，否则用户会以为只有 Claude 受影响。
+        return stopIncludedDuet
+            ? "已拦截并关闭 Claude 与 Claude Duet：\(reason)"
+            : "已拦截并关闭 Claude：\(reason)"
     }
 
     /// 拦截提醒。本进程自己发、自己接点击 —— 点它要能回到这个窗口。
@@ -1380,14 +1399,20 @@ final class VM: ObservableObject {
     /// 槽位卡不再写未运行」—— 原来只查桌面版 bundle id，CLI 完全隐形。
     func trackClaudeProcess() {
         claudeRunning = Self.isClaudeRunning()
+        duetRunning = Self.isDuetRunning()
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification,
                      NSWorkspace.didTerminateApplicationNotification] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 guard let self else { return }
                 let running = Self.isClaudeRunning()
-                guard running != self.claudeRunning else { return }
-                self.claudeRunning = running
+                if running != self.claudeRunning { self.claudeRunning = running }
+                // Duet 是普通 GUI App，启停同样发 didLaunch/didTerminate，
+                // 不需要像 CLI 那样轮询。两个状态必须各自判、各自写：原来这条
+                // 通知里是「Claude 状态没变就 return」，直接加 Duet 会把它的
+                // 变化吞掉。
+                let duet = Self.isDuetRunning()
+                if duet != self.duetRunning { self.duetRunning = duet }
             }
         }
         #if !CLAUDE_SWITCHER_TESTS
@@ -1409,6 +1434,23 @@ final class VM: ObservableObject {
         return false
         #else
         return claudeCLIRunning()
+        #endif
+    }
+
+    /// Claude Duet 是 2026-10 上线的独立 App（bundle id
+    /// `com.anthropic.aibo.macOS`，可执行名 Aibo）。它和桌面版共用同一个
+    /// claude.ai 账号，但**不参与槽位**：profile 在 App Group 容器里（用户态
+    /// Operation not permitted），keychain 也是独立 access group，归档不了。
+    /// 这里只回答「它现在开着没有」，用来告诉用户切号会把它一并退出。
+    /// 不并进 isClaudeRunning —— Duet 是常驻客户端，并进去会让节点门禁永久
+    /// 判「Claude 正在运行」。
+    static func isDuetRunning() -> Bool {
+        #if CLAUDE_SWITCHER_TESTS
+        return false
+        #else
+        return NSWorkspace.shared.runningApplications.contains {
+            $0.bundleIdentifier == "com.anthropic.aibo.macOS"
+        }
         #endif
     }
 
@@ -4071,6 +4113,16 @@ struct ContentView: View {
                     .foregroundColor(ClaudeTheme.ink)
                     .help("每个账号一套独立的环境与凭据，切换时整包换掉")
                 Spacer(minLength: 6)
+                // Duet 不占槽位，所以它不该出现在下面的卡片网格里 —— 那会让人
+                // 以为多了一个可以存账号的格子。放在标题行右侧说一句「它在跑」
+                // 就够了，真正需要知道的是后半句：切号会把它一并退出。
+                if vm.duetRunning {
+                    Text("Duet 运行中")
+                        .font(Type.microLabelFont)
+                        .foregroundColor(ClaudeTheme.faint)
+                        .lineLimit(1)
+                        .help("Claude Duet 正在后台运行。它是独立 App，登录态在 App Group 容器里，无法归档成槽位；切换槽位时会一并退出，需要时请自己重开。")
+                }
                 if !vm.incidents.isEmpty {
                     Button { showHistory = true } label: {
                         HStack(spacing: 4) {

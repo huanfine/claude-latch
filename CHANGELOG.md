@@ -4,6 +4,42 @@
 每条都注明**触发条件 / 影响组件 / 根因**，方便日后判断「这条改动到底动了什么」。
 更细的工程依据（代码位置、实测命令、负例对照）在 [AGENTS.md](AGENTS.md)。
 
+## v1.8.24-dev（2026-12-13）
+
+### 新增
+
+- **Claude Duet 纳入受管客户端，但不占账号槽位**
+  触发条件：装上 Claude Duet（bundle `com.anthropic.aibo.macOS`，可执行名 `Aibo`）后发现全套判据只认
+  `Claude.app`，「代理掉线自动关客户端」这条保护对它完全不起作用——而它恰恰是常驻后台的主动 agent，
+  没有窗口可收尾，代理断了会安静地按分钟重试。
+  影响组件：`core/claude-switch.sh`（`duet_running` / `quit_duet` / `switch_to` / `recover_switch_txn` /
+  `stop_claude_now` / `status`）、`daemons/claude-bodyguard.sh`、`app/main.swift`（VM / 账号区 / 熔断文案）、
+  新增 `tests/test_duet_client.py`。
+  为什么不做成 A–H 槽位（实测结论，别再试）：Duet 的 profile 在
+  `~/Library/Group Containers/Q6L2SF6YDW.com.anthropic.aibo.macOS.v2`，用户态读写都是
+  `Operation not permitted`；Cookies 的 Safe Storage 密钥在独立 keychain access group，
+  `security` 查不到任何一项。槽位那套整目录 `ditto` 对它无效；两个 App 又共用同一个 claude.ai 账号
+  （entitlements 里写着 `webcredentials:claude.ai`），多一张卡也不会产生第二个账号。
+  （顺带纠正一处误判：`~/Library/Application Support/Claude-3p` **不是** Duet 的目录，它是 8 月的旧
+  profile——mtime 停在 2026-08-25，Duet 二进制里 0 次命中。）
+  行为：新增 `duet_running()`（App 目录 + `pgrep -x Aibo` 两条腿）与独立 `quit_duet()`
+  （3 秒温和 → TERM → KILL，退不掉返回非零）。切槽位时**先退 Duet 再退 Claude**：Duet 失败即中止，
+  此时 Claude 还开着，用户损失最小；回滚路径只警告不阻断；熔断与保镖一并停它。`status` 行尾加
+  `duet=0|1`，账号区标题行显示「Duet 运行中」，熔断文案据 `DUETSTATE` 追加「与 Claude Duet」。
+  **刻意不做**：不把 `duet_running` 并进 `claude_running`。Duet 是常驻后台客户端，并进去会让
+  `node_gate` 永久判「Claude 正在运行」，节点门禁与 `node-apply` 一起永久失效
+  （同 v1.8.22 桌面内嵌 CLI 混进 CLI 判据的翻车型）。
+  兼容：`KILLSTATE` **保持两段**，Duet 走独立的 `DUETSTATE:1|0` 行——老界面按 `parts.count == 2`
+  判断，加第三段会让它连 `was/still` 一起丢掉、退化成「已自动停止 Claude」这句不带事实的话。
+
+### 文档
+
+- README「重点能力」加一条「Claude Duet 受管、但不占槽位」；AGENTS.md 新增「客户端覆盖范围」小节，
+  写清三条判据不许合并、为什么归档不成槽位、`KILLSTATE` 的兼容约束；`help` 里 `switch` / `status`
+  各补一句。
+- 测试：`tests/test_duet_client.py` 14 条（静态契约 + `pgrep` stub 行为 + 退出升级信号），含一条机械
+  守卫——凡跑 `switch_to` 的用例文件必须 stub `quit_duet`，漏了就整组红（否则会拿用户本机的 Duet 去 pkill）。
+
 ## v1.8.23-dev（2026-12-12）
 
 ### 修复
