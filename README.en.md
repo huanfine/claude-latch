@@ -222,7 +222,7 @@ To check without writing runtime artifacts:
 
 | Field | Values |
 |---|---|
-| `CORE_UPDATE` / `APP_UPDATE` | `current` / `available` / `error` (`skipped` when an app does not support it) |
+| `CORE_UPDATE` / `APP_UPDATE` | `current` / `available` / `unreachable` (network unreachable, retry later) / `error` (`skipped` when an app does not support it) |
 | `CORE_REMOTE_DATE` | remote core version date |
 | `APP_LOCAL` / `APP_REMOTE` | local and remote app versions |
 | `UPDATE_AVAILABLE` | `1` when at least one channel has a new version |

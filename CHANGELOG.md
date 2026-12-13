@@ -4,6 +4,32 @@
 每条都注明**触发条件 / 影响组件 / 根因**，方便日后判断「这条改动到底动了什么」。
 更细的工程依据（代码位置、实测命令、负例对照）在 [AGENTS.md](AGENTS.md)。
 
+## v1.8.23-dev（2026-12-12）
+
+### 修复
+
+- **「检查更新」不再因为一次网络抖动就亮红灯说核心脚本检查失败**
+  触发条件：点「检查更新」时 `self_update --check` 在下载阶段被打断（连接被掐、GitHub 回 429/5xx）。
+  2026-12-12 实测：连续 8 轮 `update-check` 里有 1 轮 `rc=1 CORE_UPDATE=error`，只花 2 秒就失败
+  （正常 5~7 秒），界面显示「核心脚本 · 检查失败 · 无法获取远端版本」；随后 25 轮、12 轮全绿。
+  历史同类记录：2026-12-07T15:09:29 `command=update-check exit=1 duration_ms=7000`。
+  影响组件：`core/claude-switch.sh` 的 `self_update`（检查分支）、`update_check`、`latest_release_version`；
+  `app/main.swift` 的 `UpdateSheet` 与 `UpdateChannelRow`。
+  根因三条：(1) 检查为了比对 **1 个文件** 每次都下载 3,273,907 字节的整包并解压，任何一次抖动整体失败；
+  (2) `curl -sL` 没有 `-f` —— 负例实测 404 时 curl 退出码仍是 0、错误页写进 `main.zip`、`unzip` 报
+  `End-of-central-directory`，于是「远端返回错误」和「真断网」被合并成同一句「下载或解压失败(网络问题)」，
+  且没有重试；(3) 界面只有 `error` 一个失败态，「暂时连不上」和「远端工件不一致」都是红灯。
+  行为：新增 `self_update_check_remote()` —— 检查模式只取核心脚本本体 + SHA256SUMS 两个请求
+  （约 444 KB，不再下整包、不解压、不写任何安装工件），信任根仍是仓库清单（先验「远端核心 == 清单条目」，
+  再与本地 `diff`）；`curl` 全线加 `-f --retry 2 --retry-delay 1 --retry-all-errors`；
+  新增第三态 `unreachable`（返回码 2 → `CORE_UPDATE=unreachable`），界面显示灰色「暂时连不上」，
+  只有真正的不一致 / 清单无效 / 语法错才留在红色 `error`。`update-check` 仍返回非零 ——
+  「没验过」不能算通过。面板打开时先显示「检查中」，不再把上一轮的红标闪 5~7 秒。
+
+### 文档
+
+- AGENTS.md 补「检查更新只取两小请求」与三态语义，排障手册加一行「检查更新报核心脚本检查失败」。
+
 ## v1.8.22-dev（2026-12-12）
 
 ### 修复

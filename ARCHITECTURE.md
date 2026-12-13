@@ -90,9 +90,11 @@ lease                → claude-switcher-lease/1
            → update-app（latest Release + SHA256SUMS-release.txt）→ 退出重开
 ```
 
-`update-check` 固定输出 `CORE_UPDATE=current|available|error`、
-`APP_UPDATE=current|available|skipped|error` 与 `UPDATE_AVAILABLE=0|1`。两个通道
-分别执行、任一失败整体非零，不能用一个通道的成功掩盖另一个失败。手动更新要求
+`update-check` 固定输出 `CORE_UPDATE=current|available|unreachable|error`、
+`APP_UPDATE=current|available|skipped|unreachable|error` 与 `UPDATE_AVAILABLE=0|1`。两个通道
+分别执行、任一失败整体非零，不能用一个通道的成功掩盖另一个失败。`unreachable` 表示网络
+不可达（返回码 2），界面显示灰色提示而不是红灯；检查通道只取核心脚本本体与 `SHA256SUMS`
+两个请求，不下载整包。手动更新要求
 核心先成功，再进入 App 换装；App 失败属于部分完成，界面必须明确保留这一状态。
 执行期间 App 以 `updating + isBusy` 锁定检查、修复、切换和退出，所有结束路径都解锁；
 `app_auto_update=false` 或 `update-hold` 只关闭/暂停后台安装，不关闭启动提示与手动更新。

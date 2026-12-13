@@ -226,7 +226,7 @@ App 完成启动准备与环境检查后，会主动检查两个通道，发现�
 
 | 字段 | 取值 |
 |---|---|
-| `CORE_UPDATE` / `APP_UPDATE` | `current` / `available` / `error`（App 不支持时为 `skipped`） |
+| `CORE_UPDATE` / `APP_UPDATE` | `current` / `available` / `unreachable`（网络不可达，稍后重试）/ `error`（App 不支持时为 `skipped`） |
 | `CORE_REMOTE_DATE` | 核心远端版本日期 |
 | `APP_LOCAL` / `APP_REMOTE` | 本地与远端 App 版本 |
 | `UPDATE_AVAILABLE` | `1` 表示至少一个通道有新版 |

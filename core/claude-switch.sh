@@ -6499,6 +6499,57 @@ ASEOF
     echo "OK:region=$ctry tz=$ntz locale=$nlocale source=$src"
 }
 
+# 只读版本检查（self_update --check 的实际实现）
+# 只取「核心脚本本体 + SHA256SUMS」两个小请求,不下载整包、不解压、不备份、
+# 不写任何安装工件。返回码是语义的一部分,界面据此区分「暂时连不上」和
+# 「远端真有问题」:
+#   0 = 已确认（内容一致或确有新版本）
+#   1 = 远端工件不一致 / 清单无效 / 语法错（需要人看）
+#   2 = 网络不可达（过一会儿再试就好,不是缺陷）
+self_update_check_remote() {
+    local tmpd raw sums want got
+    tmpd=$(mktemp -d) || { echo "FAIL:无法创建临时目录,已中止"; return 1; }
+    raw="$tmpd/claude-switch.sh"
+    sums="$tmpd/SHA256SUMS"
+    if ! curl -fsSL --retry 2 --retry-delay 1 --retry-all-errors --max-time 20 \
+            "$UPD_RAW" -o "$raw"; then
+        echo "WARN:暂时连不上远端(取核心脚本失败)"
+        rm -rf "$tmpd"; return 2
+    fi
+    if ! curl -fsSL --retry 2 --retry-delay 1 --retry-all-errors --max-time 15 \
+            "$UPD_SUMS" -o "$sums" || [ ! -s "$sums" ]; then
+        echo "WARN:暂时连不上远端(取校验清单失败)"
+        rm -rf "$tmpd"; return 2
+    fi
+    # 信任根仍是仓库的 SHA256SUMS:先验「远端核心 == 清单里登记的核心」,
+    # 再和本地比。少下整包不等于少校验。
+    want=$(awk '$2 == "core/claude-switch.sh" { print $1; exit }' "$sums")
+    case "$want" in
+        ''|*[!0-9a-f]*) echo "FAIL:校验清单无效或缺少核心条目,已中止"; rm -rf "$tmpd"; return 1 ;;
+    esac
+    [ "${#want}" -eq 64 ] || {
+        echo "FAIL:校验清单无效或缺少核心条目,已中止"; rm -rf "$tmpd"; return 1; }
+    got=$(shasum -a 256 "$raw" | awk '{print $1}')
+    if [ "$got" != "$want" ]; then
+        # 发布窗口内可能读到「新脚本 + 旧清单」的瞬时组合;这不是网络问题,
+        # 交给下一次检查自然收敛,所以按需要人看的一类返回 1。
+        echo "FAIL:远端核心与校验清单不一致(可能正在发布),已中止"
+        rm -rf "$tmpd"; return 1
+    fi
+    if ! "${BASH:-/bin/bash}" -n "$raw"; then
+        echo "FAIL:远程核心脚本语法检查失败,已中止"
+        rm -rf "$tmpd"; return 1
+    fi
+    if [ -f "$BIN/claude-switch.sh" ] && \
+       diff "$BIN/claude-switch.sh" "$raw" >/dev/null 2>&1; then
+        echo "OK:已是最新版本"; rm -rf "$tmpd"; return 0
+    fi
+    # 不带日期:raw 通道不提供可靠的 Last-Modified(CDN 不回该头),
+    # 界面在日期为空时显示「远端有新内容」,不编造时间。
+    echo "INFO:发现新版本"
+    rm -rf "$tmpd"; return 0
+}
+
 # 自动更新:拉取 main 分支最新代码,SHA256 校验+配置注入+自检+失败回滚
 # --check 只检查不写入;--auto 供 LaunchAgent 每12小时调用(静默写 update.log)
 self_update() {
@@ -6524,9 +6575,23 @@ self_update() {
     UPD_REPO="${CLAUDE_SWITCHER_UPDATE_REPO:-huanfine/claude-switcher}"
     UPD_ZIP="https://codeload.github.com/$UPD_REPO/zip/refs/heads/main"
     UPD_SUMS="https://raw.githubusercontent.com/$UPD_REPO/main/SHA256SUMS"
+    UPD_RAW="https://raw.githubusercontent.com/$UPD_REPO/main/core/claude-switch.sh"
+
+    # 只读检查走轻量通道:只为回答「远端核心和本地是否同一个文件」,不需要整包。
+    # 2026-12-12 实测:整包 3,273,907 字节,而检查本质只比对 1 个文件的 sha256;
+    # 原来每次点「检查更新」都下载整包+解压,任何一次抖动(连接被掐、429/5xx
+    # 页面被当成 zip)都会把「检查更新」点成红灯,看着像核心脚本坏了。
+    if [ "$check" -eq 1 ]; then
+        self_update_check_remote
+        return $?
+    fi
 
     tmpd=$(mktemp -d)
-    if ! curl -sL --max-time 30 "$UPD_ZIP" -o "$tmpd/main.zip" \
+    # -f:HTTP 429/5xx/404 必须显式失败。不加 -f 时 curl 把这些当成功,
+    # 错误页会写进 main.zip,最后统一报成「下载或解压失败(网络问题)」,
+    # 让「远端返回错误」和「真断网」变成同一句话。
+    if ! curl -fsSL --retry 2 --retry-delay 1 --retry-all-errors --max-time 30 \
+            "$UPD_ZIP" -o "$tmpd/main.zip" \
         || ! unzip -q "$tmpd/main.zip" -d "$tmpd" 2>/dev/null; then
         echo "FAIL:下载或解压失败(网络问题,稍后再试)"; rm -rf "$tmpd"; return 1
     fi
@@ -6536,7 +6601,8 @@ self_update() {
     fi
 
     # 工件完整性校验:逐项比对仓库 SHA256SUMS,任一不符即中止(防传输篡改;信任根为 GitHub 仓库本身)
-    if ! curl -sL --max-time 15 "$UPD_SUMS" -o "$tmpd/SHA256SUMS" \
+    if ! curl -fsSL --retry 2 --retry-delay 1 --retry-all-errors --max-time 15 \
+            "$UPD_SUMS" -o "$tmpd/SHA256SUMS" \
         || [ ! -s "$tmpd/SHA256SUMS" ]; then
         echo "FAIL:无法获取校验清单(SHA256SUMS),已中止"; rm -rf "$tmpd"; return 1
     fi
@@ -7026,7 +7092,8 @@ latest_release_version() {
     # releases/latest 302 重定向免 API 认证;从 Location 头剥 tag。
     # 校验 tag 形态(纯字母数字._-),剥掉前导 v。
     local loc tag
-    loc=$(curl -fssIL --max-time 20 -o /dev/null -w '%{url_effective}' \
+    loc=$(curl -fsSIL --retry 2 --retry-delay 1 --retry-all-errors --max-time 20 \
+        -o /dev/null -w '%{url_effective}' \
         "https://github.com/$APP_UPDATE_REPO/releases/latest" 2>/dev/null) || return 1
     tag="${loc##*/}"
     case "$tag" in
@@ -7103,6 +7170,11 @@ app_self_update() {
     local local_ver remote_ver cmp
     local_ver=$(app_installed_version "$bundle")
     if ! remote_ver=$(latest_release_version); then
+        # 检查模式下这是「暂时连不上」,不是缺陷:让界面显示灰色提示而不是红灯。
+        if [ "${check}" -eq 1 ]; then
+            echo "WARN:暂时连不上 Release 页面(releases/latest 不可达)"
+            return 2
+        fi
         echo "FAIL:获取远端最新版本失败(releases/latest 不可达),本轮跳过"
         return 1
     fi
@@ -7216,8 +7288,10 @@ app_self_update() {
 }
 
 update_check() {
-    local core_out app_out core_state app_state available=0 rc=0
+    local core_out app_out core_state app_state available=0 rc=0 crc
     local core_date="" app_local="" app_remote="" pair=""
+    # 三态而不是两态:unreachable(网络不可达,等一下再试)/ error(远端真有问题)。
+    # 两者都仍然返回非零——「没验过」不能算通过——但界面据此决定红还是灰。
     if core_out=$(self_update --check 2>&1); then
         case "$core_out" in
             *"INFO:发现新版本"*) core_state=available; available=1 ;;
@@ -7225,7 +7299,9 @@ update_check() {
             *) core_state=error; rc=1 ;;
         esac
     else
-        core_state=error; rc=1
+        crc=$?
+        if [ "$crc" -eq 2 ]; then core_state=unreachable; else core_state=error; fi
+        rc=1
     fi
     [ -z "$core_out" ] || printf '%s\n' "$core_out"
 
@@ -7237,7 +7313,9 @@ update_check() {
             *) app_state=error; rc=1 ;;
         esac
     else
-        app_state=error; rc=1
+        crc=$?
+        if [ "$crc" -eq 2 ]; then app_state=unreachable; else app_state=error; fi
+        rc=1
     fi
     [ -z "$app_out" ] || printf '%s\n' "$app_out"
     # 结构化字段供界面直接排版:只回答「本地/远端各是什么」,不改变任何判定。
@@ -8883,6 +8961,7 @@ help() {
 维护
   update               更新核心脚本(校验 SHA256,自检失败自动回滚)
   update-check         只检查核心与 App 有没有新版本,不替换运行工件
+                       (核心通道只取脚本本体+校验清单,不下载整包)
   update-app [--check] 更新 App 界面(release 通道):下载校验后原子换装,
                        失败自动回滚;连续两轮失败会熔断停用自动通道,
                        手动执行成功即解除;不打断正在运行的窗口

@@ -654,7 +654,9 @@ final class VM: ObservableObject {
     private var bootstrapInFlight = false
     private var started = false
     private var switchRequested = false
-    private var checkingUpdate = false
+    /// 检查进行中要能被面板读到：否则点「检查更新」后面板会先显示上一轮的
+    /// 结论 5~7 秒（上一轮若是 error，就是一条红标闪一下再变绿）。
+    @Published private(set) var checkingUpdate = false
     private var startupUpdateCheckScheduled = false
     static var checksUpdatesOnStart = true
     private var hideAfterSwitch: DispatchWorkItem?
@@ -2436,7 +2438,12 @@ final class VM: ObservableObject {
                     self.updateText = "已是最新版本"
                 }
             } else if self.updateAvailable {
-                self.updateText = "发现可用更新；另有通道检查失败，详见技术细节"
+                self.updateText = "发现可用更新；另有通道未拿到结果，详见技术细节"
+            } else if self.updateCoreState == "error" || self.updateAppState == "error" {
+                self.updateText = self.updateFailureText("检查更新失败", result: result)
+            } else if self.updateCoreState == "unreachable" || self.updateAppState == "unreachable" {
+                // 网络不可达不是缺陷：不亮红灯，也不谎报「已是最新」。
+                self.updateText = "暂时连不上远端（网络不可达），稍后重试即可"
             } else {
                 self.updateText = self.updateFailureText("检查更新失败", result: result)
             }
@@ -5461,8 +5468,10 @@ struct UpdateSheet: View {
     private var headline: String {
         if vm.updating { return "正在安全更新，请勿关闭 App" }
         if vm.updateNeedsRestart { return "新版本已安装，重启后生效" }
+        if vm.checkingUpdate { return "正在对照远端版本…" }
         if vm.updateAvailable { return "发现可用更新" }
         if vm.updateCoreState.isEmpty && vm.updateAppState.isEmpty { return "检查核心脚本与界面 App 的版本" }
+        if vm.updateCoreState == "unreachable" || vm.updateAppState == "unreachable" { return "暂时连不上远端" }
         return "已是最新版本"
     }
 
@@ -5474,6 +5483,8 @@ struct UpdateSheet: View {
             return "与本机一致"
         case "error":
             return "无法获取远端版本"
+        case "unreachable":
+            return "网络不可达，稍后重试"
         default:
             return "尚未检查"
         }
@@ -5492,6 +5503,8 @@ struct UpdateSheet: View {
             return "未找到已安装 App 或自动更新已关闭"
         case "error":
             return "无法获取 Release 版本"
+        case "unreachable":
+            return "网络不可达，稍后重试"
         default:
             return "尚未检查"
         }
@@ -5529,8 +5542,12 @@ struct UpdateSheet: View {
                 }
 
                 VStack(spacing: 8) {
-                    UpdateChannelRow(icon: "terminal", title: "核心脚本", state: vm.updateCoreState, detail: coreDetail)
-                    UpdateChannelRow(icon: "macwindow", title: "界面 App", state: vm.updateAppState, detail: appDetail)
+                    UpdateChannelRow(icon: "terminal", title: "核心脚本",
+                                     state: vm.checkingUpdate ? "checking" : vm.updateCoreState,
+                                     detail: vm.checkingUpdate ? "正在获取远端版本" : coreDetail)
+                    UpdateChannelRow(icon: "macwindow", title: "界面 App",
+                                     state: vm.checkingUpdate ? "checking" : vm.updateAppState,
+                                     detail: vm.checkingUpdate ? "正在获取 Release 版本" : appDetail)
                 }
 
                 if !vm.updateText.isEmpty {
@@ -5628,6 +5645,8 @@ private struct UpdateChannelRow: View {
         case "available": return ("可更新", ClaudeTheme.brand)
         case "current": return ("已是最新", ClaudeTheme.ok)
         case "skipped": return ("已跳过", ClaudeTheme.muted)
+        case "unreachable": return ("暂时连不上", ClaudeTheme.muted)
+        case "checking": return ("检查中", ClaudeTheme.muted)
         case "error": return ("检查失败", ClaudeTheme.bad)
         default: return ("待检查", ClaudeTheme.faint)
         }
