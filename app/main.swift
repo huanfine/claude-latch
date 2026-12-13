@@ -503,6 +503,10 @@ final class VM: ObservableObject {
     /// 用户态读写都是 Operation not permitted，Cookies 的 Safe Storage 密钥又在
     /// 独立 keychain access group —— 归档不了，只做「认出来 + 切号时退出」。
     @Published private(set) var duetRunning = false
+    /// Duet 有没有装在这台机器上。没装就不该在标题行挂一个「未启动」——
+    /// 那是拿不存在的客户端占位。原来只在运行时显示状态，结果用户装着 Duet
+    /// 但没开的时候整行都不出现，找不到它（2026-12-13）。
+    @Published private(set) var duetInstalled = false
     /// CLI 的启停没有系统通知可订阅，只能低频轮询（见 trackClaudeProcess）。
     private var cliPollTimer: Timer?
     @Published private(set) var isSwitchingClient = false
@@ -1399,6 +1403,7 @@ final class VM: ObservableObject {
     /// 槽位卡不再写未运行」—— 原来只查桌面版 bundle id，CLI 完全隐形。
     func trackClaudeProcess() {
         claudeRunning = Self.isClaudeRunning()
+        duetInstalled = Self.isDuetInstalled()
         duetRunning = Self.isDuetRunning()
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification,
@@ -1451,6 +1456,17 @@ final class VM: ObservableObject {
         return NSWorkspace.shared.runningApplications.contains {
             $0.bundleIdentifier == "com.anthropic.aibo.macOS"
         }
+        #endif
+    }
+
+    /// Duet 是否已安装（不要求它在跑）。用来决定标题行要不要出现这一格：
+    /// 装了但没开就写「Duet 未启动」，没装就整格不显示。
+    static func isDuetInstalled() -> Bool {
+        #if CLAUDE_SWITCHER_TESTS
+        return false
+        #else
+        return NSWorkspace.shared
+            .urlForApplication(withBundleIdentifier: "com.anthropic.aibo.macOS") != nil
         #endif
     }
 
@@ -2530,19 +2546,32 @@ final class VM: ObservableObject {
                 self.updateCoreState = "current"
                 self.updateAppState = "current"
                 if !self.updateAppRemote.isEmpty { self.updateAppLocal = self.updateAppRemote }
-                self.updateText = "更新完成，重启后生效"
+                self.updateText = "更新完成，重新启动 App 后生效"
             }
         }
     }
 
-    /// 更新换装完成后重开自己。新 App 已经落到磁盘上，当前进程仍是旧界面；
-    /// 原来只留一句「退出并重新打开」，用户得自己找菜单栏退出。这里先让
-    /// /bin/sh 延迟 1 秒拉起新实例，再终止当前进程 —— 先拉后杀，不留空窗。
+    /// 更新换装完成后重开自己。新 App 已经落到磁盘上，当前进程仍是旧界面。
+    ///
+    /// 原来用 `open -n`，那是「即使已在运行也再开一个实例」：`man open` 原文
+    /// 「Open a new instance of the application(s) even if one is already
+    /// running」。旧实例只要没在同一瞬间退干净，就会留下两个菜单栏图标
+    /// （2026-12-13 实测：pid 37842 与 75090 并存，同一个二进制）。而多开的
+    /// 两个 App 各起一份看门狗，会互相抢 `watch.pid`。
+    ///
+    /// 现在改成先等旧 pid 真正消失，再 `open`（不带 `-n`）—— 单实例由
+    /// LaunchServices 自己保证。`kill -0` 只探活不发信号。
     func relaunchApp() {
         let path = Bundle.main.bundleURL.path
+        let pid = ProcessInfo.processInfo.processIdentifier
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", "sleep 1; /usr/bin/open -n \"\(path)\""]
+        // 上限 30 秒（150 × 0.2s）：terminate 卡住时宁可不重启，也绝不再开
+        // 第二个实例。旧写法是「先拉后杀」，把顺序反过来就不会重叠了。
+        p.arguments = ["-c",
+            "i=0; while kill -0 \(pid) 2>/dev/null; do i=$((i+1)); "
+            + "[ $i -ge 150 ] && exit 0; sleep 0.2; done; "
+            + "/usr/bin/open \"\(path)\""]
         do {
             try p.run()
         } catch {
@@ -4114,14 +4143,19 @@ struct ContentView: View {
                     .help("每个账号一套独立的环境与凭据，切换时整包换掉")
                 Spacer(minLength: 6)
                 // Duet 不占槽位，所以它不该出现在下面的卡片网格里 —— 那会让人
-                // 以为多了一个可以存账号的格子。放在标题行右侧说一句「它在跑」
-                // 就够了，真正需要知道的是后半句：切号会把它一并退出。
-                if vm.duetRunning {
-                    Text("Duet 运行中")
+                // 以为多了一个可以存账号的格子。放在标题行右侧说一句就够。
+                //
+                // 判据是「装没装」而不是「跑没跑」：只在运行时显示的话，用户
+                // 装着 Duet 但没开就整格不出现，会以为这个能力不存在
+                // （2026-12-13 实测反馈）。装了就给一格，两态都写出来。
+                if vm.duetInstalled {
+                    Text(vm.duetRunning ? "Duet 运行中" : "Duet 未启动")
                         .font(Type.microLabelFont)
-                        .foregroundColor(ClaudeTheme.faint)
+                        .foregroundColor(vm.duetRunning ? ClaudeTheme.muted : ClaudeTheme.faint)
                         .lineLimit(1)
-                        .help("Claude Duet 正在后台运行。它是独立 App，登录态在 App Group 容器里，无法归档成槽位；切换槽位时会一并退出，需要时请自己重开。")
+                        .help(vm.duetRunning
+                              ? "Claude Duet 正在后台运行。它是独立 App，登录态在 App Group 容器里，无法归档成槽位；切换槽位时会一并退出，需要时请自己重开。"
+                              : "Claude Duet 已安装、但没在运行。它不占槽位（登录态在 App Group 容器里，归档不了），代理掉线时保镖会连同它一起停。")
                 }
                 if !vm.incidents.isEmpty {
                     Button { showHistory = true } label: {
@@ -5519,7 +5553,7 @@ struct UpdateSheet: View {
 
     private var headline: String {
         if vm.updating { return "正在安全更新，请勿关闭 App" }
-        if vm.updateNeedsRestart { return "新版本已安装，重启后生效" }
+        if vm.updateNeedsRestart { return "新版本已安装，重新启动 App 后生效" }
         if vm.checkingUpdate { return "正在对照远端版本…" }
         if vm.updateAvailable { return "发现可用更新" }
         if vm.updateCoreState.isEmpty && vm.updateAppState.isEmpty { return "检查核心脚本与界面 App 的版本" }

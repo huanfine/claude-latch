@@ -436,6 +436,25 @@ curl() {{
         for fn in ("app_update_busy", "app_auto_update_enabled", "app_find_bundle"):
             self.assertIn(f"{fn}()", sh)
 
+    def test_relaunch_never_opens_a_second_instance(self):
+        """「重新启动 App」不许用 open -n。
+
+        `man open`：-n 是「even if one is already running」。旧写法
+        `sleep 1; open -n <path>` 是**先拉后杀**，旧实例只要没在同一瞬间退干净
+        就留下两个二进制相同的实例，两个 App 各起一份看门狗互相抢 watch.pid。
+        2026-12-13 实测：pid 37842 与 75090 并存。
+
+        正确顺序是**先等旧 pid 消失再 open**（不带 -n），单实例交给
+        LaunchServices 保证。这条用例只钉两个事实，免得有人图省事改回去。
+        """
+        app = (ROOT / "app/main.swift").read_text(encoding="utf-8")
+        start = app.index("func relaunchApp()")
+        body = app[start:app.index("\n    }\n", start)]
+        self.assertNotIn("open -n", body, "open -n 必然多开，改回去等于把症状一起改回来")
+        self.assertIn("kill -0", body, "必须先等旧 pid 消失再 open")
+        self.assertLess(body.index("kill -0"), body.index("/usr/bin/open"),
+                        "顺序反了就回到「先拉后杀」")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -101,6 +101,20 @@ class DuetProbeContractTests(unittest.TestCase):
         # 不许靠 CLI 轮询：Duet 是 GUI App，启停有系统通知，轮询只是多 fork 进程。
         self.assertNotIn("claudeCLIRunning", body)
 
+    def test_app_shows_duet_when_installed_not_only_when_running(self):
+        """装了就要有一格，两态都写出来。
+
+        原来只在 `duetRunning` 为真时显示，结果「装着 Duet 但手动关掉」的用户
+        整格都看不到，会以为这个能力不存在（2026-12-13 实测反馈）。判据要说
+        「装没装」，不是「跑没跑」。
+        """
+        text = APP.read_text(encoding="utf-8")
+        self.assertIn("static func isDuetInstalled()", text)
+        start = text.index("if vm.duetInstalled {")
+        body = text[start:start + 600]
+        self.assertIn("Duet 运行中", body)
+        self.assertIn("Duet 未启动", body)
+
     def test_every_switch_test_stubs_quit_duet(self):
         """机械守卫：跑 switch_to 的用例必须 stub quit_duet。
 

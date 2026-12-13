@@ -4,6 +4,34 @@
 每条都注明**触发条件 / 影响组件 / 根因**，方便日后判断「这条改动到底动了什么」。
 更细的工程依据（代码位置、实测命令、负例对照）在 [AGENTS.md](AGENTS.md)。
 
+## v1.8.25-dev（2026-12-13）
+
+### 修复
+
+- **「重新启动 App」不再开出第二个实例**
+  触发条件：点「检查更新」装上新版后按提示点「重新启动 App」，菜单栏多出一个图标。
+  2026-12-13 实测本机 `pgrep -fl ClaudeSwitcher` 返回两条（pid 37842 与 75090），
+  二进制是同一个文件。
+  影响组件：`app/main.swift` 的 `relaunchApp()`。
+  根因：`open -n` 的语义就是「即使已在运行也再开一个」（`man open` 原文
+  "Open a new instance of the application(s) even if one is already running"），
+  而原实现是 `sleep 1; open -n <path>` 的**先拉后杀**：旧实例只要没在同一瞬间退干净
+  就会叠成两个。两个实例各起一份看门狗，会互相抢 `watch.pid`。
+  行为：改成**先等旧 pid 真正消失再 `open`**（不带 `-n`，`kill -0` 只探活不发信号），
+  上限 30 秒；超时宁可不重启，也绝不再开第二个。更新文案同步改成「重新启动 App 后生效」，
+  不再用含糊的「重启」——这个词同时指 Claude 和应用本身。
+  护栏：`test_app_update.py::test_relaunch_never_opens_a_second_instance` 钉住三件事
+  （不许出现 `open -n`、必须有 `kill -0`、探活必须在 open 之前）。
+
+- **Duet 状态改成「装了就有格」，不再只在运行时出现**
+  触发条件：装着 Claude Duet 但手动关掉，账号区标题行整格消失，用户找不到这个能力在哪儿
+  （2026-12-13 实测反馈）。
+  影响组件：`app/main.swift` 的 VM（新增 `duetInstalled` 与 `isDuetInstalled()`）与账号区标题行。
+  根因：上一版把显示条件写成 `vm.duetRunning`，等于用「跑没跑」决定「有没有」。
+  行为：判据改成 `duetInstalled`（`NSWorkspace.urlForApplication` 查 bundle 是否存在），
+  装了就给一格 —— 运行中写「Duet 运行中」（`muted`），没运行写「Duet 未启动」（`faint`），
+  两态 tooltip 分开写。没装则整格不显示，不拿不存在的客户端占位。
+
 ## v1.8.24-dev（2026-12-13）
 
 ### 新增
