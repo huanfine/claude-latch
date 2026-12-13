@@ -4,6 +4,19 @@
 每条都注明**触发条件 / 影响组件 / 根因**，方便日后判断「这条改动到底动了什么」。
 更细的工程依据（代码位置、实测命令、负例对照）在 [AGENTS.md](AGENTS.md)。
 
+## v1.8.26-dev（2026-12-13）
+
+### 修复
+
+- **v1.8.25-dev 的 CI 红在「测试没跟上文案」，版本没发出去**
+  影响组件：`tests/MenuBarModelTests.swift` 的 `manual_update_runs_core_then_app` 场景。
+  根因：v1.8.25 把更新成功文案从「重启后生效」改成「重新启动 App 后生效」（「重启」同时指代
+  Claude 和应用，实测用户分不清），但场景断言还是 `.contains("重启后生效")`；CI 的 Swift
+  场景测试因此失败，`Build and publish` 被跳过 —— GitHub Release 没生成。
+  行为：断言跟随新文案。**记一条纪律**：`tests/MenuBarModelTests.swift` 里的场景断言是 UI 文案的
+  第二处副本，改文案必须同时改它；这组用例由 `test_menu_bar_model.py` 编译 Swift 测试二进制后
+  才执行，只跑 Python 那半边抓不到。
+
 ## v1.8.25-dev（2026-12-13）
 
 ### 修复

@@ -370,7 +370,9 @@ struct MenuBarModelTests {
                 let actions = f.calls.filter { $0 == "update" || $0 == "update-app" || $0 == "update-check" }
                 try expect(actions == ["update-check", "update", "update-app"],
                            "点击更新必须依次更新核心和 App，实际 \(actions)")
-                try expect(!vm.updateAvailable && vm.updateText.contains("重启后生效"),
+                // 文案从「重启后生效」改成「重新启动 App 后生效」：原来说「重启」
+                // 既可能指 Claude 也可能指本应用，实测用户分不清（2026-12-13）。
+                try expect(!vm.updateAvailable && vm.updateText.contains("重新启动 App 后生效"),
                            "成功后要清除新版状态并说明生效时机，实际 \(vm.updateText)")
                 try expect(vm.updateNeedsRestart, "成功后主按钮应切到「重新启动 App」")
             case "manual_update_core_failure_stops_app":
