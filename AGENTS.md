@@ -277,7 +277,16 @@ App 检查入口已改为 `checkdetail --json`：JSON 成功时按 `reportRowMap
 
 1. **基线只来自「放行那一刻」**。`watch_cycle` 第一轮采到的值即基线，之后每轮比对。App 侧只在 `passed` 之后 `startWatch()`，`refresh()` 开头 `stopWatch()`——拿上一轮的基线继续判，会在检查还没跑完时先按旧结论把 Claude 关掉。
 2. **v4/v6 分族记账，v6 只比 `/64` 前缀**。同一台机器在 v4 与 v6 之间来回切是代理正常行为，不是出口变化；v6 后缀轮换同理（隐私扩展地址天天换）。只有前缀变了才算换了网段。
-3. **一次失败不动手**。整轮审计失败先 `sleep 5` 复检，仍失败才停；出口探测连续 3 次拿不到地址才判定代理已断。一次 curl 抖动就杀进程，比漏判更让人受不了——这条是用户原话，别改。
+3. **一次失败不动手**。整轮审计失败先 `sleep 5` 复检，仍失败才停；出口探测要**两条腿都断**才算失败（见下条），连失 `WATCH_MISS_LIMIT`（默认 6）轮才判定代理已断。一次 curl 抖动就杀进程，比漏判更让人受不了——这条是用户原话，别改。
+
+3.1 **出口探测必须是双通道，缺一条就会误杀**（2026-12-14 实测：一天 5 次熔断里 3 次是误杀，`watch.log` 同一时刻的出口审计却是 `ip=66.17.65.38 loc=US`）。`watch_cycle` 的那条 curl 走系统代理 `127.0.0.1:<port>`，而 Verge 刷新 `/system-proxy` 时那条 PUT 有 2s 上限（历史日志 40 次超时）——超时期间探测拿不到 ip，TUN 与节点却都活着。所以 curl 失手后必须再问内核一次：`watch_exit_alive` 打 `/proxies/<当前出口>/delay`，内核自己连节点、**不经系统代理**。它的四条约束：
+
+   - 出口名沿 `/proxies` 的 `now` 链走到最深叶子，不写死节点名（换订阅就失效）；只测当前那一个，不枚举候选（枚举会建 N 条连接，巡检自己曾把内核压出 20 个假超时）。
+   - 超时必须给到秒级（默认 6000ms）。链式出口（固定 IP + `dialer-proxy`）要建完第一跳才回包，实测 2.5s 会把它判死，而同一时刻巡检用 6s 测出 303ms。
+   - 只读：不许 PUT `/proxies`、不许 `node_select`。
+   - 内核通道说「活着」时**不计失败**，但也不更新 IP 基线（没采到新 IP 就没有新事实）。
+
+   `WATCH_MISS_LIMIT` 默认 6 与代理组的自愈窗口对齐（`interval 30s × max-failed-times 3 = 90s`）：原来的 `10s × 3 = 30s` 意味着中间 60 秒里 Claude 已经被关、代理还在自愈。这三个数（`WATCH_PROBE_TIMEOUT` / `WATCH_EXIT_TIMEOUT_MS` / `WATCH_MISS_LIMIT`）都是判据参数，只放在核心脚本头部，不许写进循环体。
 4. **停 Claude 必须落到 `pkill`**。`osascript quit` 对 Tauri/Electron 应用经常无响应，等 3 秒仍在就直接 `pkill`，同时清掉 `claude-code/cli.js` 与 `@anthropic-ai/claude-code` 两类 CLI 进程。少清一类，就会留下一个还在发请求的进程。
 5. **`TERM`/`INT` 的 trap 里必须 `exit`**。bash 的 trap 执行完会回到被中断的地方继续跑，只删 pidfile 不 `exit` 的话，App 的 `terminate()` 压根停不下巡检——实测就是这样每重启一次 App 就多一个孤儿守护，各自拿一份基线判出口。`EXIT` 分支只做清理，不要 `exit`（会递归）。
 6. **定位巡检只认 pidfile，不用 `pkill -f "claude-switch.sh watch"`**。`-f` 匹配整条命令行，任何命令行里含这串字的进程都会被误杀——包括用户自己的 `grep`、`tail`，以及诊断命令本身。实测踩到过，表现为「正在跑的 shell 突然收到 SIGTERM」。App 侧读 pidfile 后还要用 `ps -p <pid> -o command=` 确认一次，避免 pid 复用误杀无关进程。

@@ -8273,6 +8273,23 @@ DEFAULT_PROBE_URL="https://www.gstatic.com/generate_204"
 # 只报一轮会让每一次网络毛刺都被写成事故,报告很快就不值得看了。
 NODE_HEALTH_DEAD_AFTER="${NODE_HEALTH_DEAD_AFTER:-2}"
 
+# ---- 熔断判据(守护 loop) ----
+# 出口探测走两条互相独立的腿:
+#   1) curl 经系统代理 127.0.0.1:<port> —— 测的正是 Claude 自己走路的那条;
+#   2) 内核 /proxies/<出口>/delay —— 内核自己连节点,不经系统代理。
+# 只留第 1 条时,Verge 刷 /system-proxy 的那条 PUT 超时(2s)就会让探测拿不到
+# ip,而 TUN 与节点都还活着:实测今天 5 次熔断里 3 次是这条,全是误杀。
+# 所以第 1 条失败后必须再问第 2 条,两条都断才算断。
+WATCH_PROBE_TIMEOUT="${WATCH_PROBE_TIMEOUT:-10}"   # 系统代理那条腿的单次上限(秒)
+# 出口节点是链式节点(固定 IP + dialer-proxy),要建完第一跳才回包:实测 2.5s
+# 会把它判死,而同一时刻巡检用 6s 测出来是 303ms。所以这里跟巡检同一个量级,
+# 且只测一次 —— 上一轮巡检刚证过它活着,这里要的只是「此刻还通不通」。
+WATCH_EXIT_TIMEOUT_MS="${WATCH_EXIT_TIMEOUT_MS:-6000}"   # 内核那条腿的单次上限(毫秒)
+# 连失几次才熔断。代理组自愈窗口是 interval 30s × max-failed-times 3 = 90s,
+# 我们的轮次 ≈ WATCH_PROBE_TIMEOUT + 内核确认,6 次正好压在 90s 附近 ——
+# 比原来 3 次(≈30s)晚,但不会再在代理自愈里把 Claude 关掉。
+WATCH_MISS_LIMIT="${WATCH_MISS_LIMIT:-6}"
+
 node_health_due() {
     local ts now
     [ -n "$NODE_HEALTH_INTERVAL" ] || return 1
@@ -8623,10 +8640,99 @@ PYEOF
     watch_incident "节点巡检:$(sed -n 's/^结论=//p' "$NODE_HEALTH_FILE" 2>/dev/null | head -1)" "节点巡检"
 }
 
+# 内核通道确认:让内核自己连当前出口,不经过系统代理。
+# 成功时打印延迟(毫秒),失败时不打印任何东西并返回非零。
+# 只测「当前真正控路的那个叶子」:出口是 env.json 锁定组的 now 沿链路走到最深一层,
+# 每多测一个候选就多一次建链,而这里要的只是「路还通不通」这一个布尔。
+watch_exit_alive() {
+    local sock probe out
+    [ "${PROXY_MODE:-}" = "clash-verge" ] || return 1
+    sock=$(clash_sock 2>/dev/null) || return 1
+    [ -n "$sock" ] || return 1
+    probe=$(node_probe_url "${PROXY_GROUP:-}" 2>/dev/null)
+    # 测速地址只来自配置;这里不写第二份兜底 URL —— 两份会漂移,
+    # 而「哪个地址算健康」是订阅的事,不是代码的事。真拿不到就判这条腿不可用。
+    probe="${probe:-${DEFAULT_PROBE_URL:-}}"
+    [ -n "$probe" ] || return 1
+    out=$("${CLAUDE_SWITCHER_PYTHON:-python3}" - "$sock" "${PROXY_GROUP:-}" \
+          "$probe" "${WATCH_EXIT_TIMEOUT_MS:-6000}" <<'PYEOF'
+import json, sys, urllib.parse, subprocess
+
+sock, group, URL, tmo = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+GROUP_TYPES = {"Selector", "Fallback", "URLTest", "LoadBalance", "Relay"}
+
+
+def api(path, t=8):
+    try:
+        r = subprocess.run(["curl", "-s", "--max-time", str(t), "--unix-socket", sock,
+                            "http://localhost" + path], capture_output=True, text=True)
+        return r.stdout or ""
+    except Exception:
+        return ""
+
+
+if not group:
+    sys.exit(1)
+try:
+    proxies = (json.loads(api("/proxies") or "{}") or {}).get("proxies") or {}
+except Exception:
+    sys.exit(1)
+if group not in proxies:
+    sys.exit(1)
+
+# 沿 now 走到最深的叶子。组本身不是出口,它只是选路;
+# 带 dialer-proxy 的叶子(固定 IP 节点)才是真正押上 IP 的那一跳。
+name, seen = group, set()
+while True:
+    item = proxies.get(name) or {}
+    if (item.get("type") or "") not in GROUP_TYPES:
+        break
+    nxt = item.get("now") or ""
+    if not nxt or nxt in seen:
+        name = ""
+        break
+    seen.add(name)
+    name = nxt
+if not name:
+    sys.exit(1)
+
+Q = urllib.parse.quote(URL, safe="")
+# 只测一次。这一跳的「单次超时」在巡检里已经见过三次里的那一次抖动,
+# 但这里的代价不对称:多测一次就多 6 秒不做出口探测,而误判的成本由
+# WATCH_MISS_LIMIT 兜着(要连失 6 轮才熔断,不是一轮)。
+body = api("/proxies/%s/delay?url=%s&timeout=%d"
+           % (urllib.parse.quote(name, safe=""), Q, tmo), t=max(8, tmo // 1000 + 6))
+try:
+    delay = json.loads(body).get("delay")
+except Exception:
+    delay = None
+if isinstance(delay, int) and delay > 0:
+    print(delay)
+    sys.exit(0)
+sys.exit(1)
+PYEOF
+) || return 1
+    case "${out:-}" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    printf '%s\n' "$out"
+}
+
 watch_cycle() {
-    local ip key
-    ip=$(curl -s --max-time 6 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | sed -n 's/^ip=//p' | head -1)
-    [ -n "$ip" ] || return 2          # 采不到:交给调用方累计失败次数
+    local ip key kd
+    ip=$(curl -s --max-time "${WATCH_PROBE_TIMEOUT:-10}" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | sed -n 's/^ip=//p' | head -1)
+    if [ -z "$ip" ]; then
+        # 系统代理那条腿没回包,先别记失败:问内核一次。
+        # 内核自己连节点,不经过 127.0.0.1:<port>,所以 Verge 刷 /system-proxy
+        # 造成的 2s PUT 超时不会传染到它;真断(节点死/TUN 死/内核死)它一样没回包。
+        # 缺省变量一律带 :- 兜底:这个函数也跑在测试沙盒里(有 set -u),
+        # 一个未定义的数字不该让整条守护链崩掉 —— 守护崩了就等于没有守护。
+        if type watch_exit_alive >/dev/null 2>&1 && kd=$(watch_exit_alive) && [ -n "$kd" ]; then
+            watch_log "出口探测经系统代理失败,内核通道可达(${kd}ms),本轮不计失败"
+            return 0
+        fi
+        return 2          # 两条腿都断:交给调用方累计失败次数
+    fi
     key=$(ip_key "$ip")
     case "$key" in
         v6:*)
@@ -8713,7 +8819,7 @@ watch() {
             1) stop_claude_now "$WATCH_STOP" "出口变化"; echo "STOP:$WATCH_STOP"; return 3 ;;
             2)
                 miss=$((miss + 1))
-                if [ "$miss" -ge 3 ]; then
+                if [ "$miss" -ge "${WATCH_MISS_LIMIT:-6}" ]; then
                     stop_claude_now "出口探测连续 ${miss} 次失败(代理可能已断)" "代理断开"
                     echo "STOP:出口探测连续 ${miss} 次失败(代理可能已断)"
                     return 3

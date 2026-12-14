@@ -37,10 +37,21 @@ def helper(name):
 
 
 class WatchCycleTests(unittest.TestCase):
-    def run_cycles(self, ips):
-        """按顺序喂一串出口 IP,返回每一轮的 (rc, stop 文案)。"""
+    def run_cycles(self, ips, kernel=""):
+        """按顺序喂一串出口 IP,返回每一轮的 (rc, stop 文案)。
+
+        kernel 是「内核那条腿」的桩:返回空 = 内核通道也不可达(默认),
+        给了毫秒数 = 内核说出口还活着。两条腿的判据在 test_watch_probe.py 里细测,
+        这里只保证 watch 的撤停语义没被双通道改掉。
+        """
         code = 'set -u\nWATCH_K4=""; WATCH_K6=""; WATCH_STOP=""\n'
+        code += 'WATCH_PROBE_TIMEOUT=10; WATCH_EXIT_TIMEOUT_MS=6000\n'
+        code += 'watch_log() { :; }\n'
         code += 'curl() { [ -n "$NEXT_IP" ] && printf "ip=%s\\nloc=US\\n" "$NEXT_IP"; }\n'
+        code += ('watch_exit_alive() {\n'
+                 '    [ -n "' + kernel + '" ] || return 1\n'
+                 '    echo "' + kernel + '"\n'
+                 '}\n')
         code += helper("ip_key") + "\n" + helper("ip_show") + "\n" + helper("watch_cycle") + "\n"
         for ip in ips:
             code += 'NEXT_IP=%s; watch_cycle; echo "rc=$? stop=$WATCH_STOP"\n' % ("''" if not ip else ip)
