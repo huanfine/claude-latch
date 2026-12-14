@@ -118,6 +118,56 @@
   检查前那一拍必须在 400 字符内）、`test_heartbeat_timeout_covers_a_slow_round`
   （阈值 < 60 直接红）。
 
+- **热更新「点了重新启动没反应」：退出守卫放行 + 兜底退出 + 每条结局留日志**
+  影响组件：`app/main.swift`（`relaunching` 状态；`canQuit` 在重启期间放行；
+  `relaunchApp` 先查 `canQuit`、先 `stopWatch()`、helper 等旧 pid 上限 10s、
+  open 5 次重试、结局写 `update.log`，`NSApp.terminate` 后 1.5s 强制 `exit(0)` 兜底），
+  `tests/test_app_update.py`（+1）。
+  触发条件：用户点「重新启动 App」后长时间没反应。根因：`NSApp.terminate` 会问
+  `applicationShouldTerminate`，一旦退出守卫为假就被取消；而 helper 还在等旧 pid
+  消失（旧写法 30 秒），等到上限后静默退出，界面停在「更新完成，重新启动 App 后生效」。
+  行为：守卫拦着时当场说明原因不派 helper；放行后 terminate 一定过，若 AppKit 延后
+  1.5s 自行退出；成功/超时/open 全败都写一行进 `update.log`。
+  负例：`test_relaunch_termination_cannot_stall`（`relaunching ||`、兜底退出、日志行）。
+
+- **热更新循环：App 启动拿包内旧核心回灌刚更新的核心**
+  影响组件：`core/claude-switch.sh`（`write_core_updated_state` 写
+  `~/.claude-switcher/core-updated`；`self_update` 成功与「已是最新」两路都记指纹）、
+  `app/main.swift`（`coreNeedsSync` 在已装核心指纹对上时不再回灌）、
+  `installer/安装.command`（`--core-only` 同步后清旧指纹）、`tests/MenuBarModelTests.swift`
+  （+1 场景）、`tests/test_self_update.py`（+2）。
+  触发条件：点更新 → 面板「可重启」→ 重启 → 又提示需要更新。根因：`update` 把核心
+  换成 main 最新后，`update-app` 因 App 已是最新（或 release 落后 main）没换 bundle；
+  下次启动 `coreNeedsSync` 发现「已装核心 ≠ 包内自带」就用 `--core-only` 把旧核心
+  盖回去，`update-check` 又报 `CORE_UPDATE=available`，永远更新不完。
+  行为：指纹对得上即视为更新通道装上的新版，不再回灌。
+  负例：`updated_core_survives_bundled_resync`（有指纹→不调用安装器、核心保持新版；
+  无指纹时原有 `existing_old_core_syncs_from_bundled_payload` 仍要求同步）。
+
+- **更新完成状态如实：App 没换不说「更新完成」，什么都没更新不要求重启**
+  影响组件：`app/main.swift`（`performUpdate` 区分 `OK:更新完成`/`OK:已是最新版本`
+  与 `OK:App 已更新`/`OK:App 已是最新`；`updateNeedsRestart` 只在真装了东西时置真；
+  面板标题改「更新已安装，重新启动 App 后生效」）、`tests/MenuBarModelTests.swift`（+2 场景）。
+  触发条件：只有核心变了、界 App 已是最新，旧文案仍写「更新完成，重新启动 App 后生效」，
+  用户以为界面也会变；而两路都回已是最新时仍亮「重新启动 App」，白重启一次还以为没生效。
+  行为：仅核心变 →「核心已更新，重新启动 App 后生效（界面 App 已是最新）」；
+  两路都未变 →「当前已是最新，无需重新启动」且不亮重启按钮。
+
+- **update-check 分方向：本机领先远端（本地开发版）不再催更新**
+  影响组件：`core/claude-switch.sh`（`github_main_updated_epoch` 读 main 的 Atom feed
+  `<updated>`；`self_update_check_remote` 在内容不一致时：指纹=更新通道装的就报新版，
+  否则比 mtime 与远端提交时间；`update_check` 新增 `CORE_NOTE=ahead`；两者不同时
+  输出 `OK:已是最新版本(本机核心较远端新)`）、`app/main.swift`（`updateCoreNote`，
+  面板显示「本机较远端新（本地开发版）」）、`installer/安装.command`（`cp -p` 保留
+  包内核心打包时间，避免把旧核心误判成本机更新）、`tests/test_update_direction.py`（新，8 例）。
+  触发条件：本机 core 改动未推送时，旧 `update-check` 只做内容 diff，把「本机较新」
+  也报成「发现新版本」—— 每次启动弹更新面板，点更新反而把本地版盖回旧版。
+  行为：本机 mtime 晚于远端 main 最新提交时间 → 算 current（带 note），`UPDATE_AVAILABLE=0`；
+  取不到 Atom feed 时退回旧行为（宁可多问一次也不静默漏更）。
+  负例：`test_local_ahead_core_is_not_an_update`、`test_remote_newer_core_is_offered`、
+  `test_core_installed_from_update_channel_treats_any_remote_change_as_new`、
+  `test_atom_unreachable_falls_back_to_offering_the_update`。
+
 ## v1.8.31-dev（2026-12-14）
 
 ### 修复

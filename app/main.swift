@@ -532,11 +532,16 @@ final class VM: ObservableObject {
     /// 旧核心不回这些字段 → 留空，面板显示「待检查」，绝不编造版本号。
     @Published private(set) var updateCoreState = ""
     @Published private(set) var updateCoreRemoteDate = ""
+    /// current 时的补充说明：ahead = 本机核心比远端新（本地开发构建未推送），
+    /// 不是「与远端一致」。旧核心不回这个字段 → 留空。
+    @Published private(set) var updateCoreNote = ""
     @Published private(set) var updateAppState = ""
     @Published private(set) var updateAppLocal = ""
     @Published private(set) var updateAppRemote = ""
     /// 更新已成功、只差重启生效。主按钮据此从「立即更新」换成「重新启动 App」。
     @Published private(set) var updateNeedsRestart = false
+    /// 正在重新启动自己：`relaunchApp()` 置真后退出守卫必须放行。
+    @Published private(set) var relaunching = false
     /// update-check / update / update-app 的原始输出，只放进「技术细节」。
     @Published private(set) var updateLog = ""
     /// 上次自动更新被回滚的痕迹(核心写 ~/.claude-switcher/update-rollback.txt,
@@ -715,6 +720,9 @@ final class VM: ObservableObject {
     /// 本机真实的拦截历史,断言全凭运气。
     var incidentsPath = NSHomeDirectory() + "/.claude-switcher/incidents.log"
     var updateRollbackPath = NSHomeDirectory() + "/.claude-switcher/update-rollback.txt"
+    /// update 通道装上的核心指纹（核心写、App 读）。指纹与已装核心一致时，
+    /// 说明本机核心来自热更新、比 App 包内自带的新，`coreNeedsSync` 不得回灌。
+    var coreUpdateMarkerPath = NSHomeDirectory() + "/.claude-switcher/core-updated"
     /// 生态探测的采样流水。脚本写,界面读;文件不存在就当作「还没有采样」。
     var rttPath = NSHomeDirectory() + "/.claude-switcher/rtt.log"
     /// 节点巡检结论。`node-health` 每 15 分钟整份重写,里面才有「哪一条出口超时」——
@@ -777,7 +785,10 @@ final class VM: ObservableObject {
         self.updateTimeout = updateTimeout
     }
 
-    var canQuit: Bool { !switchRequested && !installing && !updating && phase != .fixing && phase != .switching }
+    /// 退出守卫。`relaunching` 是「更新完成后重启自己」这条唯一通道：
+    /// 它已经把重启 helper 派出去了，terminate 必须放行，否则 helper 等到超时、
+    /// 用户看到的就是「点了重新启动，长时间没反应」。
+    var canQuit: Bool { relaunching || (!switchRequested && !installing && !updating && phase != .fixing && phase != .switching) }
     var bundledInstallerAvailable: Bool { installer != nil }
 
     /// 只因为「没配好」而不通过,没有真正的安全项失败。两者提示语必须分开:
@@ -1572,7 +1583,23 @@ final class VM: ObservableObject {
         guard let installer,
               let bundled = try? Data(contentsOf: installer.appendingPathComponent("core/claude-switch.sh")),
               let installed = try? Data(contentsOf: URL(fileURLWithPath: core)) else { return false }
-        return installed != bundled
+        if installed == bundled { return false }
+        // 本机核心要是 update 通道刚装上的那一份（指纹对得上），它就比 App 包内自带的新。
+        // 这时再按包内旧核心回灌，等于把刚做完的更新撤掉：下次 `update-check` 又报
+        // 「核心脚本可更新」，面板再给一次「立即更新 → 可重启」，永远收敛不了。
+        if coreUpdateMarkerMatches(installed) { return false }
+        return true
+    }
+
+    /// 已装核心的内容是否就是 update 通道记录的指纹（`core-updated` 的 `sha256=`）。
+    private func coreUpdateMarkerMatches(_ installed: Data) -> Bool {
+        guard let raw = try? String(contentsOfFile: coreUpdateMarkerPath, encoding: .utf8) else { return false }
+        let recorded = raw.split(whereSeparator: { $0 == "\n" || $0 == "\r" })
+            .first { $0.hasPrefix("sha256=") }
+            .map { String($0.dropFirst("sha256=".count)) } ?? ""
+        guard recorded.count == 64, recorded.allSatisfy({ $0.isHexDigit }) else { return false }
+        let digest = SHA256.hash(data: installed).map { String(format: "%02x", $0) }.joined()
+        return digest == recorded
     }
 
     private func prepareCore(done: @escaping (Bool) -> Void) {
@@ -2774,6 +2801,7 @@ final class VM: ObservableObject {
         checkingUpdate = true
         updateAvailable = false
         updateNeedsRestart = false
+        updateCoreNote = ""
         updateText = "正在检查更新…"
         run(["update-check"], timeout: updateTimeout) { result in
             var fields: [String: String] = [:]
@@ -2783,6 +2811,7 @@ final class VM: ObservableObject {
             }
             self.updateCoreState = fields["CORE_UPDATE"] ?? ""
             self.updateCoreRemoteDate = fields["CORE_REMOTE_DATE"] ?? ""
+            self.updateCoreNote = fields["CORE_NOTE"] ?? ""
             self.updateAppState = fields["APP_UPDATE"] ?? ""
             self.updateAppLocal = fields["APP_LOCAL"] ?? ""
             self.updateAppRemote = fields["APP_REMOTE"] ?? ""
@@ -2829,28 +2858,45 @@ final class VM: ObservableObject {
         updateText = "正在更新核心脚本…会先校验 SHA256 并做环境回归自检，失败自动回滚。"
         run(["update"], timeout: updateTimeout) { result in
             self.updateLog = result.output
-            guard result.succeeded, result.output.contains("OK:更新完成") || result.output.contains("OK:已是最新版本") else {
+            let coreUpdated = result.output.contains("OK:更新完成")
+            let coreCurrent = result.output.contains("OK:已是最新版本")
+            guard result.succeeded, coreUpdated || coreCurrent else {
                 self.updating = false
                 self.isBusy = false
                 self.updateText = self.updateFailureText("核心更新失败", result: result)
                 return
             }
-            self.updateText = "核心已更新，正在换装界面 App…"
+            self.updateText = coreUpdated ? "核心已更新，正在换装界面 App…" : "核心已是最新，正在检查界面 App…"
             self.run(["update-app"], timeout: self.updateTimeout) { appResult in
                 self.updating = false
                 self.isBusy = false
                 self.updateLog += "\n" + appResult.output
-                guard appResult.succeeded,
-                      appResult.output.contains("OK:App 已更新") || appResult.output.contains("OK:App 已是最新") else {
+                let appUpdated = appResult.output.contains("OK:App 已更新")
+                let appCurrent = appResult.output.contains("OK:App 已是最新")
+                guard appResult.succeeded, appUpdated || appCurrent else {
                     self.updateText = self.updateFailureText("App 更新失败（核心已更新）", result: appResult)
                     return
                 }
                 self.updateAvailable = false
-                self.updateNeedsRestart = true
                 self.updateCoreState = "current"
+                self.updateCoreNote = ""
                 self.updateAppState = "current"
-                if !self.updateAppRemote.isEmpty { self.updateAppLocal = self.updateAppRemote }
-                self.updateText = "更新完成，重新启动 App 后生效"
+                if appUpdated, !self.updateAppRemote.isEmpty { self.updateAppLocal = self.updateAppRemote }
+                // 「App 已是最新」不是「App 换了」：只有真的装了东西才需要重启。
+                // 两路都说已是最新（检查后远端变了/退回）时再亮「重新启动 App」只会
+                // 让用户白重启一次、回来还以为是更新没生效。
+                if !coreUpdated && !appUpdated {
+                    self.updateNeedsRestart = false
+                    self.updateText = "当前已是最新，无需重新启动"
+                    return
+                }
+                self.updateNeedsRestart = true
+                if appUpdated {
+                    self.updateText = "更新完成，重新启动 App 后生效"
+                } else {
+                    // App 没换：说「新版本已安装」会让人以为界面也会变，实际只有核心换了。
+                    self.updateText = "核心已更新，重新启动 App 后生效（界面 App 已是最新）"
+                }
             }
         }
     }
@@ -2866,32 +2912,50 @@ final class VM: ObservableObject {
     /// 现在改成先等旧 pid 真正消失，再 `open`（不带 `-n`）—— 单实例由
     /// LaunchServices 自己保证。`kill -0` 只探活不发信号。
     func relaunchApp() {
+        guard !relaunching else { return }
+        // 退出守卫为假时 terminate 会被 applicationShouldTerminate 取消：helper 只能
+        // 空等旧 pid 直到超时，用户看到的就是「点了重新启动，长时间没反应」。
+        // 这种时候不派 helper，直接说清为什么现在不能重启。
+        guard canQuit else {
+            updateText = "当前有检查、修复或切换正在进行，完成后再点「重新启动 App」"
+            return
+        }
         let path = Bundle.main.bundleURL.path
         let pid = ProcessInfo.processInfo.processIdentifier
+        // 置真后 canQuit 放行，terminate 一定过 applicationShouldTerminate。
+        relaunching = true
+        updateText = "正在重新启动 App…"
+        // 先收掉巡检：applicationWillTerminate 里也会收，但下面兜底的 exit(0) 不走
+        // delegate，必须在这里先收，免得留孤儿守护。
+        stopWatch()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        // 上限 30 秒（150 × 0.2s）：terminate 卡住时宁可不重启，也绝不再开
-        // 第二个实例。旧写法是「先拉后杀」，把顺序反过来就不会重叠了。
-        // open 必须重试。2026-12-14 11:26 实测：换装正好落在这个窗口里，
-        // 旧的 /Applications 目录被删掉、新的还没到位，`open` 当场失败，
-        // 脚本不检查返回值 —— 用户看到的就是「点了重新启动，什么也没发生」。
-        // 现在最多试 5 次（间隔 1 秒），全都失败就把原因写进 update.log，
-        // 下一次打开 App 时至少能查。
+        // 先等旧 pid 真正消失再 open（不带 -n，单实例由 LaunchServices 保证；
+        // 顺序反了会留下两个实例抢 watch.pid，2026-12-13 实测 pid 37842 与 75090 并存）。
+        // 2026-12-14 实测两处「点了没反应」：
+        //   ①换装窗口里旧 .app 已被挪走、新的还没到位，open 当场失败而脚本不看返回值；
+        //   ②terminate 被退出守卫取消，helper 空等 30 秒后静默退出。
+        // 现在：等旧 pid 上限 10 秒（50 × 0.2s），open 最多试 5 次（间隔 1 秒），
+        // 每条结局（成功/超时/open 全败）都写 update.log，事后查得到。
         p.arguments = ["-c",
-            "i=0; while kill -0 \(pid) 2>/dev/null; do i=$((i+1)); "
-            + "[ $i -ge 150 ] && exit 0; sleep 0.2; done; "
+            "log() { printf '# %s 重启:%s\\n' \"$(date '+%Y-%m-%d %H:%M:%S')\" \"$1\" "
+            + ">> \"$HOME/.claude-switcher/update.log\"; }; "
+            + "i=0; while kill -0 \(pid) 2>/dev/null; do i=$((i+1)); "
+            + "if [ $i -ge 50 ]; then log '失败:旧进程 10 秒内没有退出'; exit 1; fi; sleep 0.2; done; "
             + "n=0; while [ $n -lt 5 ]; do n=$((n+1)); "
-            + "/usr/bin/open \"\(path)\" && exit 0; sleep 1; done; "
-            + "printf '# %s 重启失败:open %s 五次都没成功\\n' "
-            + "\"$(date \"+%Y-%m-%d %H:%M:%S\")\" \"\(path)\" "
-            + ">> \"$HOME/.claude-switcher/update.log\""]
+            + "if /usr/bin/open \"\(path)\"; then log '已重新打开 App'; exit 0; fi; sleep 1; done; "
+            + "log '失败:open \(path) 五次都没成功'; exit 1"]
         do {
             try p.run()
         } catch {
+            relaunching = false
             updateText = "自动重启失败，请手动退出并重新打开 App"
             return
         }
         NSApp.terminate(nil)
+        // terminate 在少数情况下会被 AppKit 延后（sheet 收尾等）。helper 正等这个 pid
+        // 消失后 open 新实例；1.5 秒还没退出就自己走，保证重启不会无限悬着。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { exit(0) }
     }
 
     private func updateFailureText(_ stage: String, result: CoreResult) -> String {
@@ -5977,7 +6041,7 @@ struct UpdateSheet: View {
 
     private var headline: String {
         if vm.updating { return "正在安全更新，请勿关闭 App" }
-        if vm.updateNeedsRestart { return "新版本已安装，重新启动 App 后生效" }
+        if vm.updateNeedsRestart { return "更新已安装，重新启动 App 后生效" }
         if vm.checkingUpdate { return "正在对照远端版本…" }
         if vm.updateAvailable { return "发现可用更新" }
         if vm.updateCoreState.isEmpty && vm.updateAppState.isEmpty { return "检查核心脚本与界面 App 的版本" }
@@ -5990,7 +6054,8 @@ struct UpdateSheet: View {
         case "available":
             return vm.updateCoreRemoteDate.isEmpty ? "远端有新内容" : "远端 \(vm.updateCoreRemoteDate)"
         case "current":
-            return "与本机一致"
+            // 本机核心比远端新（本地开发构建未推送）：不能写「与本机一致」，远端其实不一样。
+            return vm.updateCoreNote == "ahead" ? "本机较远端新（本地开发版）" : "与本机一致"
         case "error":
             return "无法获取远端版本"
         case "unreachable":

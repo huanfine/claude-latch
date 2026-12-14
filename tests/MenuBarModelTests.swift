@@ -163,6 +163,12 @@ private final class Fixture {
         try write("audit", auditKeys.map { "\($0)=\(changes[$0] ?? "ok")" }.joined(separator: "\n") + "\n")
     }
 
+    /// 写核心更新状态指纹：`coreUpdateMarkerPath` 指向这个文件。
+    func markCoreUpdated(_ name: String = "fake-core.sh") throws {
+        let digest = try Self.sha256(root.appendingPathComponent(name))
+        try write("core-updated", "sha256=\(digest)\nat=2026-12-14 12:00:00\n")
+    }
+
     /// 让假核心返回 `claude-switcher-report/2`，用于验证界面优先读 JSON。
     func jsonReport(_ states: [String: String] = [:], verdict: String = "established") throws {
         let checks: [[String: Any]] = zip(auditIDs, auditKeys).map { pair in
@@ -192,6 +198,8 @@ private final class Fixture {
         model.incidentsPath = root.appendingPathComponent("incidents.log").path
         // 巡检报告同理:默认路径指向本机真实文件,断言会随这台机器当前状态飘。
         model.nodeHealthPath = root.appendingPathComponent("node-health.txt").path
+        // 更新通道指纹同理:不让测试读到真实 ~/.claude-switcher/core-updated。
+        model.coreUpdateMarkerPath = root.appendingPathComponent("core-updated").path
         VM.checksUpdatesOnStart = false
         return model
     }
@@ -203,6 +211,7 @@ private final class Fixture {
         model.incidentsPath = root.appendingPathComponent("incidents.log").path
         // 巡检报告同理:默认路径指向本机真实文件,断言会随这台机器当前状态飘。
         model.nodeHealthPath = root.appendingPathComponent("node-health.txt").path
+        model.coreUpdateMarkerPath = root.appendingPathComponent("core-updated").path
         VM.checksUpdatesOnStart = false
         return model
     }
@@ -342,6 +351,75 @@ struct MenuBarModelTests {
                 try expect(!FileManager.default.fileExists(atPath: f.root.appendingPathComponent("installer-args").path),
                            "已有核心时不得重复安装")
                 try expect(vm.phase == .ready, "已有核心应正常检查")
+            case "updated_core_survives_bundled_resync":
+                // 热更新把核心装到了新版本，而 App 包内自带的是旧核心。
+                // 启动时 coreNeedsSync 不得拿包内旧核心回灌 —— 否则刚更新完的核心被撤回去，
+                // update-check 又报「可更新」，变成永远更新不完的循环。
+                let payload = try f.installerPayload(target: f.core)
+                let original = try String(contentsOf: f.core, encoding: .utf8)
+                try f.write("fake-core.sh", original + "\n# hot-updated core\n")
+                try f.markCoreUpdated()
+                let vm = f.vm(installer: payload)
+                vm.start()
+                try f.idle(vm)
+                try expect(!FileManager.default.fileExists(atPath: f.root.appendingPathComponent("installer-args").path),
+                           "热更新过的核心不得被包内旧核心回灌")
+                let kept = try String(contentsOf: f.core, encoding: .utf8)
+                try expect(kept.contains("# hot-updated core"), "核心必须仍是更新后的版本")
+                try expect(vm.phase == .ready, "跳过回灌后应继续正常检查，实际 \(vm.phase)")
+            case "manual_update_core_only_is_honest_about_app":
+                // 只有核心变了、界面 App 已是最新：仍要重启（守护/界面换新核心），
+                // 但不能谎称「安装了新版本 App」。
+                try f.write("update-check-output", """
+                INFO:发现新版本
+                CORE_UPDATE=available
+                APP_UPDATE=current
+                APP_LOCAL=1.8.32-dev
+                APP_REMOTE=1.8.32-dev
+                UPDATE_AVAILABLE=1
+                """)
+                try f.write("update-output", "OK:更新完成 2026-12-14")
+                try f.write("update-app-output", "OK:App 已是最新(1.8.32-dev)")
+                let vm = f.vm()
+                vm.checkUpdate()
+                try spin { !vm.updateText.contains("正在检查") }
+                vm.performUpdate()
+                try spin { !vm.updating }
+                try expect(vm.updateNeedsRestart, "核心更新完成仍需要重启让守护换用新核心")
+                try expect(vm.updateText.contains("核心已更新") && !vm.updateText.contains("更新完成"),
+                           "App 没换时不能说「更新完成」，实际 \(vm.updateText)")
+            case "manual_update_with_nothing_changed_needs_no_restart":
+                // 检查之后远端变了/退回：两路都回「已是最新」= 什么也没装，不该骗用户去重启。
+                try f.write("update-check-output", "UPDATE_AVAILABLE=1\nCORE_UPDATE=available\nAPP_UPDATE=current\n")
+                try f.write("update-output", "OK:已是最新版本")
+                try f.write("update-app-output", "OK:App 已是最新(1.0.0)")
+                let vm = f.vm()
+                vm.performUpdate()
+                try spin { !vm.updating }
+                try expect(!vm.updateNeedsRestart, "什么都没更新时不得亮「重新启动 App」")
+                try expect(vm.updateText.contains("无需重新启动"), "要说明不用重启，实际 \(vm.updateText)")
+                try expect(vm.updateCoreState == "current" && vm.updateAppState == "current",
+                           "两路都应标为已是最新")
+            case "local_ahead_core_is_not_an_update":
+                // 本机核心比远端新（本地开发版未推送）：update-check 回 current + CORE_NOTE=ahead，
+                // 不弹更新、不催用户把本地版盖回远端旧版。
+                try f.write("update-check-output", """
+                OK:已是最新版本(本机核心较远端新)
+                OK:App 已是最新(1.0.0)
+                CORE_UPDATE=current
+                CORE_REMOTE_DATE=
+                CORE_NOTE=ahead
+                APP_UPDATE=current
+                APP_LOCAL=1.0.0
+                APP_REMOTE=1.0.0
+                UPDATE_AVAILABLE=0
+                """)
+                let vm = f.vm()
+                vm.checkUpdate()
+                try spin { !vm.updateText.contains("正在检查") }
+                try expect(!vm.updateAvailable, "本机领先远端时不得提示可更新")
+                try expect(vm.updateCoreNote == "ahead", "要保留 CORE_NOTE，面板才能解释不是与远端一致")
+                try expect(vm.updateText == "已是最新版本", "实际 \(vm.updateText)")
             case "startup_update_check_opens_sheet":
                 try f.write("update-check-output", """
                 INFO:发现新版本 2026-11-29

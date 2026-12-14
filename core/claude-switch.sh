@@ -6544,6 +6544,54 @@ ASEOF
     echo "OK:region=$ctry tz=$ntz locale=$nlocale source=$src"
 }
 
+# 记下「update 通道已把哪一份核心装到本机」的指纹（0600，原子发布）。
+# App 启动时的 coreNeedsSync 会读它：指纹对得上就说明本机核心来自更新通道、
+# 比 App 包里自带的新，不许再拿包内旧核心回灌 —— 否则每次重启都把刚更新的核心
+# 撤回去，update-check 又报「可更新」，用户永远更新不完（2026-12-14 实测循环）。
+# 只做记录，写失败不影响更新结果（最坏退回旧行为）。
+write_core_updated_state() {
+    local sha="${1:-}" tmp
+    case "$sha" in ''|*[!0-9a-f]*) return 0 ;; esac
+    [ "${#sha}" -eq 64 ] || return 0
+    mkdir -p "$BASE" 2>/dev/null || return 0
+    tmp=$(mktemp "$BASE/.core-updated.XXXXXX" 2>/dev/null) || return 0
+    if ! printf 'sha256=%s\nat=%s\n' "$sha" "$(date '+%F %T')" > "$tmp"; then
+        rm -f "$tmp"; return 0
+    fi
+    chmod 600 "$tmp" 2>/dev/null
+    mv -f "$tmp" "$BASE/core-updated" 2>/dev/null || rm -f "$tmp"
+    return 0
+}
+
+# 远端 main 最新提交时间（epoch 秒），来自仓库的 Atom feed（公开、无 API 限额）。
+# 只读 feed 顶层 <updated>（= main 最新提交时间），不解析 entry。
+# 用途：内容不一致时分辨方向 —— 远端比本机新，还是本机领先远端（本地开发构建）。
+github_main_updated_epoch() {
+    local out="$1" repo="${UPD_REPO:-huanfine/claude-switcher}"
+    curl -fsSL --retry 2 --retry-delay 1 --retry-all-errors --max-time 15 \
+        "https://github.com/$repo/commits/main.atom" -o "$out" 2>/dev/null || return 1
+    "${CLAUDE_SWITCHER_PYTHON:-python3}" - "$out" <<'PY'
+import re, sys
+from datetime import datetime, timezone
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+        text = f.read()
+except Exception:
+    raise SystemExit(1)
+head = text.split("<entry", 1)[0]
+m = re.search(r"<updated>([^<]+)</updated>", head)
+if not m:
+    raise SystemExit(1)
+try:
+    dt = datetime.fromisoformat(m.group(1).strip().replace("Z", "+00:00"))
+except Exception:
+    raise SystemExit(1)
+if dt.tzinfo is None:
+    dt = dt.replace(tzinfo=timezone.utc)
+print(int(dt.timestamp()))
+PY
+}
+
 # 只读版本检查（self_update --check 的实际实现）
 # 只取「核心脚本本体 + SHA256SUMS」两个小请求,不下载整包、不解压、不备份、
 # 不写任何安装工件。返回码是语义的一部分,界面据此区分「暂时连不上」和
@@ -6552,7 +6600,7 @@ ASEOF
 #   1 = 远端工件不一致 / 清单无效 / 语法错（需要人看）
 #   2 = 网络不可达（过一会儿再试就好,不是缺陷）
 self_update_check_remote() {
-    local tmpd raw sums want got
+    local tmpd raw sums want got local_sha rec_sha remote_ts local_ts ahead
     tmpd=$(mktemp -d) || { echo "FAIL:无法创建临时目录,已中止"; return 1; }
     raw="$tmpd/claude-switch.sh"
     sums="$tmpd/SHA256SUMS"
@@ -6588,6 +6636,28 @@ self_update_check_remote() {
     if [ -f "$BIN/claude-switch.sh" ] && \
        diff "$BIN/claude-switch.sh" "$raw" >/dev/null 2>&1; then
         echo "OK:已是最新版本"; rm -rf "$tmpd"; return 0
+    fi
+    # 内容不同，但方向未必是「远端更新」：
+    # - 本地核心的 sha 等于 update 通道记录（core-updated）→ 这份核心是从远端装的，
+    #   现在远端 raw 又变了 = 真有新版；
+    # - 否则（App 包内自带 / 手装 / 本地开发构建）按时间分辨：本机核心 mtime 晚于
+    #   main 最新提交时间，就是本机领先（改动还没推送）。这时不能提示更新 —— 否则用户
+    #   点了更新会把本地版盖回旧版，点完重启又弹「可更新」，永远收敛不了。
+    # 取不到 Atom feed 时退回旧行为（报可更新），宁可多问一次也不静默漏更。
+    ahead=0
+    if [ -f "$BIN/claude-switch.sh" ]; then
+        local_sha=$(shasum -a 256 "$BIN/claude-switch.sh" 2>/dev/null | awk '{print $1}')
+        rec_sha=$(awk -F= '$1 == "sha256" { print $2; exit }' "$BASE/core-updated" 2>/dev/null)
+        if [ -n "$local_sha" ] && [ "$local_sha" != "$rec_sha" ]; then
+            if remote_ts=$(github_main_updated_epoch "$tmpd/main.atom"); then
+                local_ts=$(stat -f %m "$BIN/claude-switch.sh" 2>/dev/null || echo 0)
+                if [ "${local_ts:-0}" -gt "$remote_ts" ]; then ahead=1; fi
+            fi
+        fi
+    fi
+    if [ "$ahead" -eq 1 ]; then
+        echo "OK:已是最新版本(本机核心较远端新)"
+        rm -rf "$tmpd"; return 0
     fi
     # 不带日期:raw 通道不提供可靠的 Last-Modified(CDN 不回该头),
     # 界面在日期为空时显示「远端有新内容」,不编造时间。
@@ -6705,6 +6775,9 @@ PY
     # 跳过判断:核心脚本是发布产物、不含环境值,直接整份比对即可
     if [ -f "$BIN/claude-switch.sh" ] && \
        diff "$BIN/claude-switch.sh" "$NEW/core/claude-switch.sh" >/dev/null 2>&1; then
+        # 本机核心已经等于远端 main：也补记指纹，App 下次启动时就不会拿包内更旧的
+        # 核心把它回灌掉（否则 update-check 又报可更新，陷入循环）。
+        write_core_updated_state "$(shasum -a 256 "$BIN/claude-switch.sh" 2>/dev/null | awk '{print $1}')"
         echo "OK:已是最新版本"; rm -rf "$tmpd"; return 0
     fi
 
@@ -6892,6 +6965,9 @@ PY
     fi
     cleanup_update_files
     rm -rf "$tmpd"
+    # 记下已装核心的指纹（= remote_core_sha，前面逐字节校验过）：
+    # App 启动时据此跳过「用包内旧核心回灌」，也用于判断远端后来又变了。
+    write_core_updated_state "$remote_core_sha"
     # 成功即清掉上一次的回滚痕迹:App 靠这个文件的存在展示「上次更新被回滚」。
     rm -f "$BASE/update-rollback.txt" 2>/dev/null
     if [ -n "$new_fails" ]; then
@@ -7334,12 +7410,15 @@ app_self_update() {
 
 update_check() {
     local core_out app_out core_state app_state available=0 rc=0 crc
-    local core_date="" app_local="" app_remote="" pair=""
+    local core_date="" core_note="" app_local="" app_remote="" pair=""
     # 三态而不是两态:unreachable(网络不可达,等一下再试)/ error(远端真有问题)。
     # 两者都仍然返回非零——「没验过」不能算通过——但界面据此决定红还是灰。
     if core_out=$(self_update --check 2>&1); then
         case "$core_out" in
             *"INFO:发现新版本"*) core_state=available; available=1 ;;
+            # 本机核心比远端新（本地开发构建未推送）：算 current，不催更新；
+            # 单独记 note，面板上说明「不是与远端一致」。
+            *"OK:已是最新版本(本机核心较远端新)"*) core_state=current; core_note="ahead" ;;
             *"OK:已是最新版本"*) core_state=current ;;
             *) core_state=error; rc=1 ;;
         esac
@@ -7387,8 +7466,8 @@ update_check() {
             app_remote="$app_local"
             ;;
     esac
-    printf 'CORE_UPDATE=%s\nCORE_REMOTE_DATE=%s\nAPP_UPDATE=%s\nAPP_LOCAL=%s\nAPP_REMOTE=%s\nUPDATE_AVAILABLE=%s\n' \
-        "$core_state" "$core_date" "$app_state" "$app_local" "$app_remote" "$available"
+    printf 'CORE_UPDATE=%s\nCORE_REMOTE_DATE=%s\nCORE_NOTE=%s\nAPP_UPDATE=%s\nAPP_LOCAL=%s\nAPP_REMOTE=%s\nUPDATE_AVAILABLE=%s\n' \
+        "$core_state" "$core_date" "$core_note" "$app_state" "$app_local" "$app_remote" "$available"
     return "$rc"
 }
 

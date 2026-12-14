@@ -69,6 +69,10 @@ SCENARIOS = (
     "existing_old_core_sync_failure_is_actionable",
     # 完整包升级不能把新 App 留在旧核心上
     "existing_old_core_syncs_from_bundled_payload",
+    # 热更新后：核心不得被包内旧核心回灌、App 没换不说「更新完成」、
+    # 什么都没更新不要重启、本机领先远端不算可更新
+    "updated_core_survives_bundled_resync", "manual_update_core_only_is_honest_about_app",
+    "manual_update_with_nothing_changed_needs_no_restart", "local_ahead_core_is_not_an_update",
 )
 
 

@@ -411,6 +411,21 @@ curl() {{
         self.assertIn("CORE_REMOTE_DATE=2026-12-06", run.stdout)
         self.assertIn("UPDATE_AVAILABLE=1", run.stdout)
 
+    def test_update_check_reports_local_ahead_core_as_current(self):
+        """本机核心比远端新（本地开发构建没推送）：算 current + CORE_NOTE=ahead，不催更新。"""
+        harness = "\n".join([
+            'self_update() { echo "OK:已是最新版本(本机核心较远端新)"; }',
+            'app_self_update() { echo "OK:App 已是最新(2.0.0)"; }',
+            extract("update_check"),
+            'update_check; echo "rc=$?"',
+        ])
+        run = subprocess.run(["/bin/bash", "-c", harness], text=True,
+                             capture_output=True, timeout=10)
+        self.assertIn("CORE_UPDATE=current", run.stdout)
+        self.assertIn("CORE_NOTE=ahead", run.stdout)
+        self.assertIn("UPDATE_AVAILABLE=0", run.stdout)
+        self.assertIn("rc=0", run.stdout)
+
     def test_update_check_reports_current_channels(self):
         harness = "\n".join([
             'self_update() { echo "OK:已是最新版本"; }',
@@ -473,6 +488,28 @@ curl() {{
                       "五次都失败要写日志，否则下一次只能靠猜")
         # 仍然不许退回到「先拉后杀」
         self.assertNotIn("open -n", body)
+
+    def test_relaunch_termination_cannot_stall(self):
+        """「点重新启动没反应」要两层兜底：终止放行 + 自己兜底退出 + 每条结局留日志。
+
+        旧写法只派 helper 再 NSApp.terminate(nil)：terminate 一旦被退出守卫取消，
+        helper 空等 30 秒后静默退出，界面永远停在「更新完成，重新启动 App 后生效」。
+        """
+        app = (ROOT / "app/main.swift").read_text(encoding="utf-8")
+        start = app.index("func relaunchApp()")
+        body = app[start:app.index("\n    }\n", start)]
+        self.assertIn("guard !relaunching", body, "连点两次不能派两个 helper")
+        self.assertIn("relaunching = true", body, "重启期间必须放行退出守卫")
+        self.assertIn("guard canQuit else", body, "守卫拦着时要当场说明，不能派 helper 空等")
+        self.assertIn("stopWatch()", body, "兜底 exit(0) 不走 delegate，必须先收巡守")
+        self.assertIn("DispatchQueue.main.asyncAfter", body,
+                      "terminate 被延后时要有兜底退出，不能无限悬着")
+        self.assertIn("exit(0)", body)
+        self.assertIn("旧进程 10 秒内没有退出", body, "等旧进程超时要写日志")
+        self.assertIn("已重新打开 App", body, "成功重启也写一行，事后能验证链路")
+        canquit = app[app.index("var canQuit: Bool"):]
+        self.assertIn("relaunching ||", canquit[:200],
+                      "canQuit 必须为 relaunching 开绿灯，否则 terminate 被取消")
 
 
 if __name__ == "__main__":

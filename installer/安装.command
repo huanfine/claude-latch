@@ -82,7 +82,7 @@ if [ "$CORE_ONLY" -eq 1 ]; then
     cp "$CORE_TARGET" "$BACKUP_DIR/core" || exit 1
     if [ "$STUN_EXISTED" -eq 1 ]; then cp -p "$STUN_TARGET" "$BACKUP_DIR/stun" || exit 1; fi
     if [ "$VERSION_EXISTED" -eq 1 ]; then cp -p "$VERSION_TARGET" "$BACKUP_DIR/version" || exit 1; fi
-    cp "$REPO/core/claude-switch.sh" "$CORE_STAGE/claude-switch.sh" || exit 1
+    cp -p "$REPO/core/claude-switch.sh" "$CORE_STAGE/claude-switch.sh" || exit 1
     cp "$REPO/core/stun-probe.py" "$STATE_STAGE/stun-probe.py" || exit 1
     printf '%s\n' "$APP_VERSION" > "$STATE_STAGE/version.txt" || exit 1
     chmod 755 "$CORE_STAGE/claude-switch.sh" || exit 1
@@ -94,6 +94,8 @@ if [ "$CORE_ONLY" -eq 1 ]; then
     STUN_CHANGED=1
     mv -f "$CORE_STAGE/claude-switch.sh" "$CORE_TARGET" || exit 1
     CORE_CHANGED=1
+    # 包内核心就位了：旧的「update 通道指纹」不再对应本机核心，清掉免得误判方向。
+    rm -f "$H/.claude-switcher/core-updated" 2>/dev/null || true
     echo "核心脚本已同步 ($APP_VERSION)"
     exit 0
 fi
@@ -447,7 +449,10 @@ echo "✓ 地区格式: $LOCALE"
 mkdir -p "$H/.local/bin" "$H/.claude-switcher" "$H/Library/Logs"
 chmod 700 "$H/.claude-switcher"
 [ ! -e "$H/.local/bin/claude-switch.sh" ] && NEW_CORE_INSTALLED=1
-cp "$REPO/core/claude-switch.sh" "$H/.local/bin/"
+# -p：保留包内核心的打包时间。update-check 用「本机核心 mtime 晚于远端 main 最新
+# 提交时间」判断本地是否领先远端（开发构建）；写成安装时刻会把「包里带的其实是
+# 旧核心」误判成本机更新，从而漏掉真更新。
+cp -p "$REPO/core/claude-switch.sh" "$H/.local/bin/"
 cp "$REPO/core/stun-probe.py" "$H/.claude-switcher/"
 chmod +x "$H/.local/bin/claude-switch.sh"
 # 写入探测到的客户端/代理组名/地区目标。这些是环境值,写进 env.json 而不是

@@ -42,6 +42,7 @@ done
 case "$url" in
   *SHA256SUMS) cp "$CS_SERVE_SUMS" "$out" ;;
   *codeload*) cp "$CS_SERVE_ZIP" "$out" ;;
+  *core/claude-switch.sh) [ -f "$CS_SERVE_CORE" ] && cp "$CS_SERVE_CORE" "$out" || exit 22 ;;
   *) exit 22 ;;
 esac
 """
@@ -79,10 +80,12 @@ class SelfUpdateTests(unittest.TestCase):
         # auto 用例要测「内容不同 + 哨兵」,在自己体内把远端改成不同。
         self.zip_path = self.root / "main.zip"
         self.sums_path = self.root / "SHA256SUMS"
+        self.core_path = self.root / "remote-core.sh"
         self.serve_remote(SCRIPT.read_text(encoding="utf-8"))
 
     def serve_remote(self, content, manifest=None):
         """把「远端 main」换成给定内容;False 表示保留测试手写清单。"""
+        self.core_path.write_text(content, encoding="utf-8")
         payloads = {"core/claude-switch.sh": content}
         if manifest is None or manifest is False:
             paths = ["core/claude-switch.sh"]
@@ -106,7 +109,10 @@ class SelfUpdateTests(unittest.TestCase):
             "HOME": str(self.home),
             "CS_SERVE_ZIP": str(self.zip_path),
             "CS_SERVE_SUMS": str(self.sums_path),
+            "CS_SERVE_CORE": str(self.core_path),
             "LC_ALL": "C",
+            # 夹具用假 curl + 假 HOME，全程离线；不受「Claude 在跑就拒跑」的闸门影响。
+            "CLAUDE_SWITCHER_ALLOW_LIVE": "1",
         }
         return subprocess.run(["/bin/bash", str(self.bin), "update", *args],
                               text=True, capture_output=True, env=env, timeout=90)
@@ -148,6 +154,23 @@ class SelfUpdateTests(unittest.TestCase):
         self.assertEqual(self.bin.read_text(encoding="utf-8"),
                          SCRIPT.read_text(encoding="utf-8"),
                          "远端与本地相同时不该有任何写入")
+
+    def test_update_check_is_read_only_and_records_no_state(self):
+        """`update --check` 只读：不下载整包、不写 core-updated 指纹。"""
+        run = self.run_update("--check")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("已是最新版本", run.stdout)
+        self.assertFalse((self.home / ".claude-switcher/core-updated").exists(),
+                         "只读检查不得写状态文件")
+
+    def test_equal_manual_update_records_core_updated_state(self):
+        """手动 update 发现已一致时也记指纹：App 启动时据此跳过包内旧核心回灌。"""
+        run = self.run_update()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        state = self.home / ".claude-switcher/core-updated"
+        self.assertTrue(state.exists(), "已一致的手动 update 也要写 core-updated")
+        digest = hashlib.sha256(self.bin.read_bytes()).hexdigest()
+        self.assertIn("sha256=" + digest, state.read_text(encoding="utf-8"))
 
     def test_manifest_without_core_entry_is_rejected(self):
         self.serve_remote("if then\n", manifest=["README.md"])
@@ -319,6 +342,8 @@ class SelfCheckRegressionTests(unittest.TestCase):
             "CS_SERVE_ZIP": str(self.zip_path),
             "CS_SERVE_SUMS": str(self.sums_path),
             "LC_ALL": "C",
+            # 夹具用假 curl + 假 HOME，全程离线；不受「Claude 在跑就拒跑」的闸门影响。
+            "CLAUDE_SWITCHER_ALLOW_LIVE": "1",
         }
         return subprocess.run(["/bin/bash", str(self.bin), "update"],
                               text=True, capture_output=True, env=env, timeout=90)
