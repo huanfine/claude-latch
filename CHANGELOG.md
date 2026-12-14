@@ -4,6 +4,56 @@
 每条都注明**触发条件 / 影响组件 / 根因**，方便日后判断「这条改动到底动了什么」。
 更细的工程依据（代码位置、实测命令、负例对照）在 [AGENTS.md](AGENTS.md)。
 
+## v1.8.29-dev（2026-12-14）
+
+### 修复
+
+- **推翻 v1.8.28-dev 的两条判据：「窗口对齐自愈窗口」和「内核可达即豁免」**
+  影响组件：`core/claude-switch.sh`（`watch_probe_ip` / `watch_cycle` / `watch_exit_alive` /
+  熔断文案）、`WATCH_MISS_LIMIT` 默认值。
+  触发条件：用户连敲两次。第一次「**我们对 Claude 的检测还是要严格标准，不能因为 clash 是
+  30 秒检查一次我们就 30 秒检查一次，你要知道 Claude 说封号是瞬时的**」；第二次是我在真机上
+  跑测试把他会话挤断后，他当场发现「**还没检测出来，还是我自己扫描的**」。
+  根因有两条，都是我自己走偏：
+  1. v1.8.28 把熔断窗口按 `interval 30s × max-failed-times 3 = 90s` 对齐 —— 等于用**上游的
+     自愈节奏替用户承担封号风险**。那 90 秒是代理「愿意把请求押在坏路上多久」，不是我们的
+     安全线。误杀要靠把探测做准压掉，不能靠多等几轮；等待期间 Claude 仍在拿坏路发请求。
+  2. 同版加的「系统代理那条腿失败 + 内核通道可达 → 本轮不计失败」是**错的**。Claude 桌面版
+     自己就走系统代理（本机日志 `dialling wss://bridge.claudeusercontent.com through the
+     system's https proxy`），把那条腿设成不算失败，等于把真正的故障免掉。实测 08:41:36
+     就有一条这样的「不计失败」记录。
+  行为：
+  - 一轮里依次是 **系统代理(10s) → 隔 1s 复检(6s) → 断**。内核通道仍然要问，但它只负责
+    **把原因写清楚**（「代理配置挂了」vs「节点/内核也死了」），**不再豁免失败**。
+  - `WATCH_MISS_LIMIT` 默认 **1**：第一轮确认就熔断。熔断文案带上 `watch_probe_ip` 判出的
+    原因，而不是一句「代理可能已断」。
+  实测依据：系统代理那条腿 8/8 成功（单次 1.4~2.7s）；内核那条腿的超时是**建链开销**不是
+  节点抖动（2.5s 时 8 次里 7 次失败、4s 时 6 次里 1 次、6s 时 6 次全通，节点延迟始终
+  240~285ms），所以问内核给 6s、补刀 3s。
+  负例：`tests/test_watch_probe.py`（16 项）—— `test_kernel_is_diagnosis_not_exemption`
+  断言问完内核的分支里**不许出现 `return 0`**；`test_live_kernel_does_not_exempt_a_failure`
+  断言内核 257ms 也照样 rc=2；`test_one_curl_blip_is_retried_before_the_kernel` 断言复检通过
+  时不许碰内核（kernels=0）；`test_fuse_message_carries_the_reason` 断言熔断文案带原因。
+
+### 新增
+
+- **`live_guard`：Claude 在跑时拒绝会碰网络/守护的命令**
+  影响组件：`core/claude-switch.sh`（`live_guard` + 6 个入口：`drill` / `fix` / `node-apply` /
+  `restart-clash` / `update` / `update-app`）、`node_health` 的自动轮、
+  新增 `scripts/run-tests.sh`。
+  触发条件：我把一整天的时间线摊开才发现，出事那一小时我在真机上做了四件会动网络的事 ——
+  刷 root 守护（含 `dscacheutil -flushcache` + `HUP mDNSResponder`）、`pkill` App 换版本、
+  对同一出口连做 24 次 delay 测量、以及**把 858 项全量测试连跑三遍（每遍 16 分钟）**。
+  同一时刻 Claude 的日志是 `socket closed: 1006` / `TypeError: Failed to fetch`，而我们的
+  检查 16 项全 ok —— **出口 IP 没变，「出口一致」这条永远看得见通过，看不见被挤**。
+  行为：`live_guard <动作说明>` 在 `claude_running` 为真时打印
+  `SKIP:<动作> 会碰网络或守护,而 Claude 正在运行,已拒绝执行。` 并以非零退出；
+  确认要在运行时动手，显式 `CLAUDE_SWITCHER_ALLOW_LIVE=1`。
+  `node_health` 的**自动轮**（`--quiet`，watch 每 15 分钟叫一次）在 Claude 运行期间直接退让
+  并记一行 `SKIP`，避免整组测速和正在用的出口抢连接；手动跑不受影响。
+  `scripts/run-tests.sh` 是跑测试的唯一入口：Claude 在跑就拒绝（CI 上没 Claude，自然放行），
+  并支持只跑指定模块 —— 改一行代码不该把 16 分钟的全量套件在真机上拖一遍。
+
 ## v1.8.28-dev（2026-12-14）
 
 ### 修复
@@ -21,14 +71,11 @@
   负例：`tests/test_watch_probe.py`（11 项）—— 含「内核通道必须打 `/delay` 且不得再 curl
   trace」「内核通道不许出现 `固定IP` 字样（出口名沿 `now` 走，不写死）」「只读无写请求」。
 
-- **熔断窗口与判据参数化，对齐代理组的自愈窗口**
-  影响组件：`WATCH_PROBE_TIMEOUT`（默认 10s，原写死 6s）、`WATCH_MISS_LIMIT`（默认 6，
-  原写死 3）、`WATCH_EXIT_TIMEOUT_MS`（默认 6000）。
-  根因：代理组的自愈窗口是 `interval 30s × max-failed-times 3 = 90s`，我们原来是
-  `10s × 3 = 30s` —— 中间 60 秒里 Claude 已经被关掉、代理其实还在自愈。
-  行为：6 轮 × (10s 探测 + 内核确认) ≈ 90s，与自愈窗口对齐；真断时 curl 是快速失败，
-  不会拖满 90s，且有 root 保镖（10s 一轮）兜内核/TUN 全丢的情况。
-  内核通道的超时给到 6s 是实测校准：2.5s 会把链式出口判死（同一时刻巡检 6s 测出 303ms）。
+- **熔断窗口参数化**（v1.8.29-dev 已改口径，见上）
+  影响组件：`WATCH_PROBE_TIMEOUT`（默认 10s，原写死 6s）、`WATCH_MISS_LIMIT`、`WATCH_EXIT_TIMEOUT_MS`。
+  根因：判据散落在循环体里，缺省时还被 `set -u` 沙盒打崩过（一个未定义的数字让整条守护链退出）。
+  行为：全部提到脚本头部的判据区并带 `:-` 兜底。**本版把 `WATCH_MISS_LIMIT` 设成 6（对齐
+  代理组自愈窗口）是错的，v1.8.29-dev 已改回确认即停**；留下这条是为了记录那次走偏的路径与理由。
 
 ## v1.8.27-dev（2026-12-14）
 

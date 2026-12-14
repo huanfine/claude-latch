@@ -277,16 +277,28 @@ App 检查入口已改为 `checkdetail --json`：JSON 成功时按 `reportRowMap
 
 1. **基线只来自「放行那一刻」**。`watch_cycle` 第一轮采到的值即基线，之后每轮比对。App 侧只在 `passed` 之后 `startWatch()`，`refresh()` 开头 `stopWatch()`——拿上一轮的基线继续判，会在检查还没跑完时先按旧结论把 Claude 关掉。
 2. **v4/v6 分族记账，v6 只比 `/64` 前缀**。同一台机器在 v4 与 v6 之间来回切是代理正常行为，不是出口变化；v6 后缀轮换同理（隐私扩展地址天天换）。只有前缀变了才算换了网段。
-3. **一次失败不动手**。整轮审计失败先 `sleep 5` 复检，仍失败才停；出口探测要**两条腿都断**才算失败（见下条），连失 `WATCH_MISS_LIMIT`（默认 6）轮才判定代理已断。一次 curl 抖动就杀进程，比漏判更让人受不了——这条是用户原话，别改。
+3. **一次失败不动手，但「确认过的断」立刻停**。整轮审计失败先 `sleep 5` 复检，仍失败才停；出口探测按下面的双通道跑完「系统代理 → 复检 → 内核 → 内核补刀」四次全空才算确认，`WATCH_MISS_LIMIT` 默认 **1**：**第一轮确认就熔断**。一次 curl 抖动就杀进程，比漏判更让人受不了——这条是用户原话，别改；但它说的是「不许拿一次抖动当断网」，不是「许你把窗口放宽到上游的节奏」。
 
-3.1 **出口探测必须是双通道，缺一条就会误杀**（2026-12-14 实测：一天 5 次熔断里 3 次是误杀，`watch.log` 同一时刻的出口审计却是 `ip=66.17.65.38 loc=US`）。`watch_cycle` 的那条 curl 走系统代理 `127.0.0.1:<port>`，而 Verge 刷新 `/system-proxy` 时那条 PUT 有 2s 上限（历史日志 40 次超时）——超时期间探测拿不到 ip，TUN 与节点却都活着。所以 curl 失手后必须再问内核一次：`watch_exit_alive` 打 `/proxies/<当前出口>/delay`，内核自己连节点、**不经系统代理**。它的四条约束：
+3.1 **判据不跟上游节奏走；内核腿只解释原因，不豁免失败**（2026-12-14 用户原话：「Claude 封号是瞬时的」，直接否掉了把窗口对齐 `interval 30s × max-failed-times 3 = 90s` 的那一版）。代理组的自愈窗口是**上游愿意把请求押在坏路上多久**，不是我们的安全线。两条铁律：
+
+   - **误杀靠把探测做准，不靠多等几轮**。一轮固定为：系统代理（10s）→ 隔 1s 复检（6s）→ 断。`WATCH_MISS_LIMIT` 默认 **1**，第一轮确认就熔断。
+   - **内核通道说「可达」不许豁免**。v1.8.28 在这里 `return 0`，实测把真故障免掉了：Claude 桌面版自己就走系统代理（本机日志 `dialling wss://bridge.claudeusercontent.com through the system's https proxy`）。问内核**只为写清原因**——「代理配置/系统代理挂了」和「节点/内核也死了」处理方式不同，但两者都必须停。熔断文案要带上这个原因（`WATCH_MISS_REASON`），不能只写「代理可能已断」。
+   - 内核通道的超时必须给 6s：实测同一个出口 2.5s 超时时 8 次里 7 次失败、4s 时 6 次里 1 次、6s 时 6 次全通（节点延迟始终 240~285ms）——**那是建链开销，不是节点抖动**。
+   - 判据参数（`WATCH_PROBE_TIMEOUT` / `WATCH_PROBE_RETRY_TIMEOUT` / `WATCH_CONFIRM_GAP` / `WATCH_EXIT_TIMEOUT_MS` / `WATCH_EXIT_RETRY_MS` / `WATCH_MISS_LIMIT`）只放在脚本头部判据区并带 `:-` 兜底。
+
+3.1.1 **Claude 在跑时，不许碰它的链路**（2026-12-14 事故）。那天我在用户跑 Claude 时做了四件事：刷 root 守护（含 `dscacheutil -flushcache` + `HUP mDNSResponder`）、`pkill` App 换版本、对同一出口连做 24 次 delay 测量、把 858 项全量测试连跑三遍。会话被挤断（Claude 日志 `socket closed: 1006` / `TypeError: Failed to fetch`），而检查 16 项全 ok —— **出口 IP 没变，「出口一致」永远看得见通过，看不见被挤**。所以：
+
+   - `live_guard <动作说明>`：`drill` / `fix` / `node-apply` / `restart-clash` / `update` / `update-app` 六个入口进门前先问 `claude_running`，在跑就 `SKIP:` + 非零退出；只有用户显式 `CLAUDE_SWITCHER_ALLOW_LIVE=1` 才放行。新增会改网络/断连接/重启客户端的命令，**必须**挂这个闸门。
+   - `node_health` 的**自动轮**（`--quiet`）在 Claude 运行期间退让并记 `SKIP`；手动跑不受限。整组测速会建几十条连接，打的是 Claude 正在用的同一条出口。
+   - 跑测试只走 `bash scripts/run-tests.sh`（Claude 在跑就拒绝）。改一行代码用 `bash scripts/run-tests.sh tests.test_watch_probe` 只跑相关模块 —— 在真机上跑 16 分钟全量，本身就是这次的成因。
+   - 我这边另有一条纪律：**不主动重装/重启用户的 App**，除非用户明确要求；需要改核心生效时先问，并说明会中断多久。
+
+3.2 **出口探测必须是双通道，缺一条就会误杀**（2026-12-14 实测：一天 5 次熔断里 3 次是误杀，`watch.log` 同一时刻的出口审计却是 `ip=66.17.65.38 loc=US`）。`watch_cycle` 的那条 curl 走系统代理 `127.0.0.1:<port>`，而 Verge 刷新 `/system-proxy` 时那条 PUT 有 2s 上限（历史日志 40 次超时）——超时期间探测拿不到 ip，TUN 与节点却都活着。所以 curl 失手后必须再问内核一次：`watch_exit_alive` 打 `/proxies/<当前出口>/delay`，内核自己连节点、**不经系统代理**。它的四条约束：
 
    - 出口名沿 `/proxies` 的 `now` 链走到最深叶子，不写死节点名（换订阅就失效）；只测当前那一个，不枚举候选（枚举会建 N 条连接，巡检自己曾把内核压出 20 个假超时）。
-   - 超时必须给到秒级（默认 6000ms）。链式出口（固定 IP + `dialer-proxy`）要建完第一跳才回包，实测 2.5s 会把它判死，而同一时刻巡检用 6s 测出 303ms。
    - 只读：不许 PUT `/proxies`、不许 `node_select`。
-   - 内核通道说「活着」时**不计失败**，但也不更新 IP 基线（没采到新 IP 就没有新事实）。
-
-   `WATCH_MISS_LIMIT` 默认 6 与代理组的自愈窗口对齐（`interval 30s × max-failed-times 3 = 90s`）：原来的 `10s × 3 = 30s` 意味着中间 60 秒里 Claude 已经被关、代理还在自愈。这三个数（`WATCH_PROBE_TIMEOUT` / `WATCH_EXIT_TIMEOUT_MS` / `WATCH_MISS_LIMIT`）都是判据参数，只放在核心脚本头部，不许写进循环体。
+   - 内核通道的结论**只写进原因，不改变判定**（见 3.1）：它可达也照样熔断。
+   - 内核通道不可用（别的客户端、内核没起）时直接判这条腿失效，不许自己再造一条 curl 腿。
 4. **停 Claude 必须落到 `pkill`**。`osascript quit` 对 Tauri/Electron 应用经常无响应，等 3 秒仍在就直接 `pkill`，同时清掉 `claude-code/cli.js` 与 `@anthropic-ai/claude-code` 两类 CLI 进程。少清一类，就会留下一个还在发请求的进程。
 5. **`TERM`/`INT` 的 trap 里必须 `exit`**。bash 的 trap 执行完会回到被中断的地方继续跑，只删 pidfile 不 `exit` 的话，App 的 `terminate()` 压根停不下巡检——实测就是这样每重启一次 App 就多一个孤儿守护，各自拿一份基线判出口。`EXIT` 分支只做清理，不要 `exit`（会递归）。
 6. **定位巡检只认 pidfile，不用 `pkill -f "claude-switch.sh watch"`**。`-f` 匹配整条命令行，任何命令行里含这串字的进程都会被误杀——包括用户自己的 `grep`、`tail`，以及诊断命令本身。实测踩到过，表现为「正在跑的 shell 突然收到 SIGTERM」。App 侧读 pidfile 后还要用 `ps -p <pid> -o command=` 确认一次，避免 pid 复用误杀无关进程。
