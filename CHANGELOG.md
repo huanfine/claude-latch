@@ -4,6 +4,120 @@
 每条都注明**触发条件 / 影响组件 / 根因**，方便日后判断「这条改动到底动了什么」。
 更细的工程依据（代码位置、实测命令、负例对照）在 [AGENTS.md](AGENTS.md)。
 
+## v1.8.32-dev（2026-12-14）
+
+用户在 v1.8.31 的截图上问了三个问题，都是**界面在说黑话、或者自己打自己**：
+「怎么还是这样的」「备用出口是怎么回事」「（出口）探测这个是什么鬼」。
+
+### 修复
+
+- **熔断原因改成一句人话，curl 退出码只留在 `watch.log`**
+  影响组件：`core/claude-switch.sh`（新增 `watch_curl_plain`：只翻「为什么连不上」，
+  不带 `curl:35/35/35`；`WATCH_MISS_REASON` 三句全部重写；熔断文案
+  `出口探测确认失败 N 轮:…` → `出口连不上 · …`），`app/main.swift`（`probeNotices`
+  标题按 kind 给「出口连不上 / 出口 IP 变了」，不再叫「出口探测」）。
+  触发条件：用户原话「触头探测这个是什么鬼」—— v1.8.30 刚把退出码带进原因，
+  于是屏幕上写的是 `出口探测确认失败 1 轮:系统代理腿三次失败 · curl:35/35/35(TLS 握手失败),
+  内核通道也不可达`。对排查有用的三个 35，对读它的人一个字都不成立；「腿」是内部叫法。
+  行为：横幅/通知/异常清单读作
+  `出口连不上 · TLS 握手失败，但 Clash 内核可达 664ms（本机代理设置异常）`；
+  `watch.log` 仍写 `curl:35/35/35(TLS 握手失败)`。
+  负例：`test_curl_plain_drops_the_exit_codes`（35/35/35 只输出一次「TLS 握手失败」、
+  不含 `curl:`）、`test_fuse_reason_is_plain_language`（三句原因都不许带 `${note}`、
+  `curl`、`腿`，但日志那一半必须带）、`test_fuse_message_reads_as_a_sentence`。
+
+- **「已拦截」与环里的 16/16 不再同时出现**
+  影响组件：`app/main.swift`（`healthRing` 拦截态整圈不填弧，环里画停止符 +「已停止」；
+  无障碍标签改念「已拦截，Claude 已停止」，不再念通过数），`tests/test_hero_semantics.py`（+1）。
+  触发条件：截图里环是一整圈红色的 16/16，徽章写「已拦截」。那 16 项是**熔断之前**
+  的结果，环却把它当成现在的结论 —— 一个说「全过了」，一个说「停了」。
+  行为：拦截态环里没有任何百分比。
+
+- **熔断原因全屏只说一次**
+  影响组件：`app/main.swift`（`heroVerdict` 拦截态结论行 = 原因本身，不再拼
+  「已拦截并关闭 Claude ·」；`heroDetail` 改为下一步动作；`heroTitle` 按
+  「Claude 关掉没有」分三种写法；`GuardBand` 标题改「守护已停止」；
+  `probeNotices` 在已拦截时不再重复列一条），`tests/MenuBarModelTests.swift`（+1 场景）、
+  `tests/test_hero_semantics.py`（+1）。
+  触发条件：同一句话在标题、结论行、元信息行、守护带、清单里出现四遍。
+  行为：标题「Claude 已停止」/「Claude 没能关掉」/「拦截时它没在运行」，
+  结论行 = 原因，元信息行 = 「处理好网络后点「重新检查」，通过就恢复守护」，
+  守护带 = 「守护已停止 / 下一次重新检查通过后才会继续守护」。
+  负例：`fuse_notice_absent_while_intercepted`（已拦截时清单里没有 `probe:fuse`）。
+
+- **「备用出口」改成「备选出口超时」，并在同一行说清「当前没走它」**
+  影响组件：`app/main.swift`（`parseNodeHealthNotices` 按 (当前)/(备选)/其它给
+  「当前出口超时 / 备选出口超时 / 出口超时」，行文 `${节点} 超时 · 当前没走它 · 不影响启动`；
+  `CheckNotice` 新增 `summary`，结论行用整句而不是把清单行拼进去；
+  旧报告的 `结论=warn 当前出口可用…` 去掉机器标签 `warn`），
+  `tests/MenuBarModelTests.swift`（改 2 场景）。
+  触发条件：用户原话「备用出口是怎么回事」。标题说「坏」，结论说「不影响启动」，
+  中间没有任何一句解释为什么 —— 因为它是**没在走的**那一跳。
+  行为：结论行 `备选出口超时，不影响启动`；清单行点名
+  `🏠 固定IP·美国-阿什本 超时 · 当前没走它 · 不影响启动`。
+
+- **出口只有一个：界面不再读「备选」，配置里也删掉了第二条**
+  影响组件：`app/main.swift`（`parseNodeHealthNotices` 跳过 `(备选)` 行；只有备选坏掉时
+  一行都不摆、结论仍是「全部通过」；标题统一为「出口超时」），
+  `tests/MenuBarModelTests.swift`（+1 场景、改 2 场景），
+  Clash Verge `profiles/ZRmmvEW2wBLW.yaml` 与生成的 `clash-verge.yaml`
+  （删除 `🏠 固定IP·美国-阿什本` 节点及其在 `🧠 AI·干净IP` / `🏠 固定IP·容灾` /
+  `🚀 节点选择` / `☑️ 手动切换` / `🇺🇲 美国节点` 里的引用，共 12 行；内核已重载）。
+  触发条件：用户原话「**我们他妈的只能有一个出口，你在哪里备选你妈呢**」。
+  事实是容灾组里确实挂着第二条：同一个 `66.17.65.38:443`、只是换了上游（`dialer-proxy`），
+  而它已经连续超时。一个死掉的备用线路不只是噪音 —— Fallback 组在 `max-failed-times: 3`
+  之后会切过去，那就是一次「什么都没做却断了」。
+  行为：`🏠 固定IP·容灾` 与 `🧠 AI·干净IP` 都只剩 `🏠 固定IP·经良心云`；出口 IP 复核仍是
+  `66.17.65.38`；界面上不会再有「备选出口」这四个字。
+  负例：`spare_exit_is_not_a_finding`（备选超时 → notices 为空、结论仍是「全部通过」）。
+
+- **历史的断连用过去时：「出口断过」**
+  影响组件：`app/main.swift`（`probeNotices` 标题 `出口连不上` → `出口断过`、
+  `出口 IP 变了` → `出口 IP 变过`；summary 改「出口断过一次，现在已恢复」）。
+  触发条件：用户 11:27 原话「现在界面为什么还有**出口连接不上**的」。那条记录是 11:05
+  的、早恢复了，但标题是现在时，读起来就是「正在断」。
+  行为：能出现在清单里就说明现在没有在拦截（已拦截时这条根本不列），所以一律过去时。
+
+- **旧日志里的熔断原因也翻译成人话**
+  影响组件：`app/main.swift`（新增 `VM.plainStopReason`，`probeNotices` 用它渲染 detail），
+  `tests/MenuBarModelTests.swift`（+1 场景）。
+  触发条件：换装新核心后，`incidents.log` 里 40 分钟内的老记录仍写着
+  `出口探测确认失败 1 轮:系统代理腿三次失败 · curl:35/35/35(TLS 握手失败),内核通道也不可达`
+  —— 截图里那个人人看不懂的行，升级并不会自动消失。
+  行为：显示为 `出口三次没连上 · TLS 握手失败,Clash 内核也连不上`；新格式原因
+  （`出口连不上 · TLS 握手失败，…`）不匹配任何规则，翻译是空操作。
+  负例：`legacy_stop_reason_is_translated`（老文案去掉 `curl:`/「腿」/轮次前缀但保留原因；
+  新文案 `==` 原文）。
+
+- **判「断」之前先问 Claude 自己的两条通道，不再拿测速目标当唯一判据**
+  影响组件：`core/claude-switch.sh`（新增判据 `WATCH_CLAUDE_PROBE` / `WATCH_CLAUDE_TIMEOUT` /
+  `WATCH_CLAUDE_URLS`、函数 `watch_probe_claude`；`watch_cycle` 在第三探全空之后、
+  内核腿之前插入这一问，通了就 `return 0` 并记日志），`tests/test_watch_probe.py`（+5）。
+  触发条件：12-14 的 12 分钟对照 —— 两次失败都是**单目标**抖动：一次
+  `cloudflare.cdn-cgi/trace` 的 TLS 握手成段失败（`rc=35`，同时刻 apple 与明文 HTTP 都通），
+  一次 `api.anthropic.com` 6s 超时（`rc=28`，同时刻 trace 与 bridge 都通）。
+  行为：三次 trace 全空 → 问 `bridge.claudeusercontent.com` / `api.anthropic.com`
+  （只握手，4xx 也算通，任一条通即出口通）→ 通了不计失败、不熔断；
+  两条都不通才继续问内核腿并熔断。**这不是内核豁免**：同一系统代理腿、同样 HTTPS，
+  只是目标换成 Claude 真在连的地址；`WATCH_MISS_LIMIT` 仍是 1。
+  负例：`test_claude_channels_are_asked_before_calling_it_an_outage`（三空 + Claude 通 →
+  rc=0、kernels=0）、`test_claude_channels_down_too_is_still_an_outage`（三空 + 两条都断 →
+  rc=2）、`test_a_blip_round_never_asks_the_claude_channels`（抖动轮 claude=0）、
+  `test_claude_crosscheck_is_the_same_leg_not_the_kernel`、
+  `test_claude_crosscheck_runs_between_the_probes_and_the_kernel`。
+
+- **「巡检失联」误报（阈值比一轮巡检还短）**
+  影响组件：`app/main.swift`（`beatTimeout` 26 → 90）、
+  `core/claude-switch.sh`（`watch()` 在**循环开头**和整轮 `check` **之前**也吐
+  `BEAT:`），`tests/test_watch_probe.py`（+1）、`tests/test_hero_semantics.py`（+1）。
+  触发条件：加了第三探之后一轮最坏是 三探 26s + 内核两腿 9s = 35s，而心跳只在
+  「跑完一轮」之后吐 —— 巡检正常工作也必然超过 26s，界面于是报「巡检失联」。
+  行为：心跳改为每个长步骤的开始/结束各一次（最坏间隔 = 单个步骤），阈值 90s
+  （单步上界 35s 的 2.5 倍，且盖得住整轮 check 的 8~25s）。
+  负例：`test_heartbeat_survives_a_slow_round`（三处心跳、第一拍在探测之前、
+  检查前那一拍必须在 400 字符内）、`test_heartbeat_timeout_covers_a_slow_round`
+  （阈值 < 60 直接红）。
+
 ## v1.8.31-dev（2026-12-14）
 
 ### 修复

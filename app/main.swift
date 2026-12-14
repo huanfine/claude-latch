@@ -290,10 +290,15 @@ struct HealthSummary {
 
         // 16 项全绿，但 16 项以外有发现。这一格就是 2026-12-14 缺的那一格：
         // 环里还是 16/16（那 16 项确实过了），可结论不许只说「全部通过」。
+        //
+        // 结论用 `summary`（整句，带后果），不把清单行拼进来：标题+清单行是
+        // 「备选出口超时：🏠 固定IP·美国-阿什本 超时 · 当前没走它 · 不影响启动，不影响启动」，
+        // 一句话里两次「不影响」，还夹着一串节点名。清单就在下面一行，抬头不必念它。
         if let first = found.first {
             let tail = found.count > 1 ? " · 另有 \(found.count - 1) 项" : ""
+            let line = first.summary.isEmpty ? first.title : first.summary
             return HealthSummary(score: noticeScore, level: .notice, badge: "可以启动",
-                                 headline: "\(first.title)：\(first.detail)\(tail)，不影响启动")
+                                 headline: "\(line)\(tail)")
         }
 
         return HealthSummary(score: 100, level: .ok, badge: "正常",
@@ -424,13 +429,22 @@ struct CheckNotice: Identifiable, Equatable {
     /// 去重键。同一来源的同一件事，重新检查后不能换一个 id ——
     /// SwiftUI 按 id 复用视图，id 变了整行会闪一下。
     let id: String
-    /// 这一条说的是什么，尽量短：「备用出口」「出口探测」。
+    /// 这一条说的是什么，尽量短：「备选出口超时」「出口连不上」。
+    ///
+    /// 2026-12-14 第二版仍在这里翻车：标题写「备用出口」「出口探测」，用户回
+    /// 「备用出口是怎么回事，出口探测（他打成触头探测）这个是什么鬼」。行话不是
+    /// 信息 —— 清单里的第一列必须是**用户能用眼睛在自己的网关上对上的那个东西**，
+    /// 所以现在一律写成「什么坏了」：备选出口超时 / 出口连不上。
     let title: String
     /// 具体是哪一条、坏成什么样。用户要拿去修的就是这一句。
     let detail: String
     let level: Level
     /// 右对齐的时刻（「09:25」「×4」这类）。拿不到来源时间就留空，不编一个。
     var stamp: String = ""
+    /// 摆进首屏那句结论时用的整句（含后果）。清单行只有一行的宽度，
+    /// 结论行要独立成句 —— 「备选出口超时：🏠 固定IP·美国-阿什本 超时，不影响启动」
+    /// 这种把清单塞进结论的写法，两行都读不通。留空就退回 title。
+    var summary: String = ""
 }
 
 /// 一次生态探测的采样。脚本每次 `check` 往 rtt.log 追加一行,
@@ -685,8 +699,18 @@ final class VM: ObservableObject {
     /// 最近一次心跳。脚本每跑完一轮巡逻吐一行 `BEAT:<epoch>` ——
     /// 动画必须由它驱动:守护断了心跳就停,动画跟着停,用户才知道出事了。
     @Published private(set) var lastBeat: Date?
-    /// 心跳停了多久算失联。巡检每 10s 一轮,连丢两轮就该报。
-    let beatTimeout: TimeInterval = 26
+    /// 心跳停了多久算失联。
+    ///
+    /// 曾经是 26（≈「10s 一轮，连丢两轮」）。这个数在加了第三探之后就不成立了：
+    /// 一轮最坏是 首次 10s + 间隔 1s + 复检 6s + 间隔 3s + 第三探 6s = 26s，
+    /// 再叠加内核那两腿 6s + 3s 就是 35s —— 换句话说，**巡检正常工作也一定会**
+    /// 超过 26s 一次，界面于是报「巡检失联」。2026-12-14 用户截图里那条红字
+    /// 就是这么来的，而当时守护跑得好好的。误报红字比没有红字更坏。
+    ///
+    /// 90 = 一轮上界 35s 的 2.5 倍，也盖得住每 6 轮一次的整轮 `check`（实测 8~25s）。
+    /// 同时脚本在循环开头和整轮检查前后也吐心跳（见 core `watch()`），
+    /// 所以这个数只需覆盖**单个步骤**，不需要覆盖一整轮。
+    let beatTimeout: TimeInterval = 90
     /// 记录文件位置。生产是固定路径,测试注入到夹具目录 —— 否则跑测试会读到
     /// 本机真实的拦截历史,断言全凭运气。
     var incidentsPath = NSHomeDirectory() + "/.claude-switcher/incidents.log"
@@ -1049,6 +1073,7 @@ final class VM: ObservableObject {
         var stamp = ""
         var verdict = ""
         var exits: [CheckNotice] = []
+        var spareFailures = 0
         for line in raw.split(separator: "\n") {
             let text = line.trimmingCharacters(in: .whitespaces)
             if text.hasPrefix("节点巡检 ") {
@@ -1068,37 +1093,119 @@ final class VM: ObservableObject {
             let value = body[body.index(after: eq)...].trimmingCharacters(in: .whitespaces)
             // 「超时 / 失败 / 不可达」才算一条发现；`336ms(当前)` 是好的，不摆。
             guard value.contains("超时") || value.contains("失败") || value.contains("不可达") else { continue }
-            let role = value.contains("(当前)") ? "当前出口"
-                : (value.contains("(备选)") ? "备用出口" : "出口")
+            // 备选（容灾组里的第二条线）**不是发现**。
+            //
+            // 2026-12-14 用户原话：「我们他妈的只能有一个出口，你在哪里备选」。
+            // 出口是单一事实：Claude 只走一条固定的 IP，任何「另一条线好不好的」
+            // 都不该出现在他这一屏上 —— 那条线要么不存在，要么就是他的账号
+            // 被换 IP 的风险源。所以报告里 `(备选)` 的行一律不读。
+            if value.contains("(备选)") { spareFailures += 1; continue }
+            // 「谁在用它」比「它属于哪一档」重要：备选出口超时之所以不拦启动，
+            // 正是因为 Claude 现在没走它。这句话必须写进行里 —— 标题说「坏」、
+            // 结论说「不影响启动」，不解释清楚就是两句话互相打架（用户 2026-12-14：
+            // 「备用出口是怎么回事」）。
+            // 只剩一种可能：Claude 正在走的那条出口。没有「备选」这一档。
+            let role: (title: String, used: String, summary: String)
+            if value.contains("(当前)") {
+                role = ("出口超时", "正在使用 · 可能连不上",
+                        "出口超时，Claude 可能连不上")
+            } else {
+                role = ("出口超时", "这一跳当前不可用", "出口超时，不影响启动")
+            }
             let clean = value
                 .replacingOccurrences(of: "(当前)", with: "")
                 .replacingOccurrences(of: "(备选)", with: "")
                 .trimmingCharacters(in: .whitespaces)
-            exits.append(CheckNotice(id: "node-health:" + group, title: role,
-                                     detail: "\(group) \(clean)", level: .warn, stamp: stamp))
+            exits.append(CheckNotice(id: "node-health:" + group, title: role.title,
+                                     detail: "\(group) \(clean) · \(role.used)",
+                                     level: .warn, stamp: stamp, summary: role.summary))
         }
         guard exits.isEmpty else { return exits }
+        // 整份报告里只有备选那几条超时：一个字都不摆。结论行里的
+        // 「当前出口可用,但备用出口不可用」讲的是不存在的东西。
+        if spareFailures > 0 { return [] }
         // 只有结论、没有逐条记录的旧报告（或只有池那一行）也得说一句，
         // 但要说清是「整份报告」的结论，不能假装点名了某一跳。
-        let tag = verdict.split(separator: " ").first.map(String.init) ?? ""
+        let tokens = verdict.split(separator: " ", maxSplits: 1).map(String.init)
+        let tag = tokens.first ?? ""
         guard tag == "warn" || tag == "fail" else { return [] }
-        return [CheckNotice(id: "node-health:verdict", title: "节点巡检", detail: verdict,
-                            level: tag == "fail" ? .fail : .warn, stamp: stamp)]
+        // 「warn」是给机器读的标签，不该念给用户听。后面那半句本来就是中文结论。
+        let sentence = tokens.count > 1 ? tokens[1] : "节点巡检结论为 \(tag)"
+        return [CheckNotice(id: "node-health:verdict", title: "节点巡检",
+                            detail: sentence, level: tag == "fail" ? .fail : .warn,
+                            stamp: stamp, summary: sentence)]
     }
 
     /// 熔断记录 → 发现项。只取保鲜期内的那几条：一周前的一次抖动不该永远顶在首屏。
+    ///
+    /// 已经处于「已拦截」时**不摆这一条**：那时首屏的标题、结论、守护带说的全是
+    /// 同一件事，再把原因抄进清单，屏幕上就有同一句话说三遍（2026-12-14 截图里
+    /// 正是这样）。清单在这里的职责是「除了它以外还有别的吗」。
     private func probeNotices() -> [CheckNotice] {
+        if intercepted { return [] }
         let now = Date()
         let recent = incidents.filter { item in
-            guard item.kind.contains("代理断开") || item.reason.contains("出口探测") else { return false }
+            // 2026-12-14:熔断原因从行话改成人话之后，这里不能再靠「出口探测」
+            // 这个字符串认亲 —— 原因换成「出口连不上：…」了。认 kind，
+            // 它才是脚本写记录时给的机器标签。
+            guard item.kind.contains("代理断开") || item.kind.contains("出口变化") else { return false }
             guard let at = Self.parseReportTime(item.time) else { return false }
             return now.timeIntervalSince(at) <= Self.noticeWindow
         }
         guard let latest = recent.first, let at = Self.parseReportTime(latest.time) else { return [] }
         // 「×4」比列四条有用：它一眼说明这是**持续**在断，不是刚好撞上一次。
         let stamp = recent.count > 1 ? "\(Self.clock(at)) ×\(recent.count)" : Self.clock(at)
-        return [CheckNotice(id: "probe:fuse", title: "出口探测", detail: latest.reason,
-                            level: .fail, stamp: stamp)]
+        // 标题只说出了什么事，不说探测机制。「出口探测」这四个字对用户是黑话：
+        // 他能看见的是「网断了」，看不见「谁在探」。
+        let changed = latest.kind.contains("出口变化") || latest.reason.contains("出口 IP 变了")
+            || latest.reason.contains("出口 IPv6")
+        // 过去时。能走到这里说明**现在没有在拦截**（已拦截时上面直接返回空），
+        // 而这条记录讲的是发生过的事。写「出口连不上」会让人以为现在正断着 ——
+        // 用户 2026-12-14 11:27 的原话就是「现在界面为什么还有出口连接不上的」。
+        let title = changed ? "出口 IP 变过" : "出口断过"
+        return [CheckNotice(id: "probe:fuse", title: title,
+                            detail: Self.dropTitlePrefix(Self.plainStopReason(latest.reason)),
+                            level: .fail, stamp: stamp,
+                            summary: changed ? "出口 IP 变过，Claude 被停过" : "出口断过一次，现在已恢复")]
+    }
+
+    /// 把旧版脚本写下的熔断原因翻译成人话。
+    ///
+    /// 升级不会改写 `incidents.log`：40 分钟内那几条老记录照样会摆进清单，
+    /// 而它们写的是 `出口探测确认失败 1 轮:系统代理腿三次失败 · curl:35/35/35
+    /// (TLS 握手失败),内核通道也不可达` —— 正是用户问「这是什么鬼」的那一行。
+    /// 新版原因已经不含这些模式（`出口连不上 · TLS 握手失败，…`），所以这个函数
+    /// 对新记录是空操作。它只翻译措辞，不改写事实：轮次、退出码丢掉，原因留着。
+    static func plainStopReason(_ raw: String) -> String {
+        var text = raw
+        // 「出口探测确认失败 1 轮:」是内部计数，用户不需要
+        text = text.replacingOccurrences(
+            of: #"^\s*出口探测确认失败\s*\d+\s*轮[:：]\s*"#,
+            with: "", options: .regularExpression)
+        // 「腿」是内部叫法；curl 退出码只该留在 watch.log
+        let rules: [(String, String)] = [
+            (#"系统代理(?:那条)?腿三次(?:都断|失败)"#, "出口三次没连上"),
+            (#"系统代理(?:那条)?腿(?:两次)?(?:都断|失败)"#, "出口两次没连上"),
+            (#"内核通道也不可达"#, "Clash 内核也连不上"),
+            (#"curl:[0-9/]+\(([^)]*)\)"#, "$1"),
+            (#"代理配置/系统代理异常"#, "本机代理设置异常"),
+        ]
+        for (pattern, replacement) in rules {
+            guard let re = try? NSRegularExpression(pattern: pattern) else { continue }
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            text = re.stringByReplacingMatches(in: text, range: range, withTemplate: replacement)
+        }
+        return text.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// 清单第一列已经写了「出口连不上」，detail 再把「出口连不上 · 」抄一遍
+    /// 就是一行里同一个意思说两次（截图里就是这样）。历史原因和新原因的开头
+    /// 不同，所以按几种已知前缀剥一次；剥不掉就原样返回。
+    static func dropTitlePrefix(_ text: String) -> String {
+        for prefix in ["出口连不上 · ", "出口连不上：", "出口三次没连上 · ", "出口两次没连上 · "] {
+            if text.hasPrefix(prefix) { return String(text.dropFirst(prefix.count)) }
+        }
+        return text
     }
 
     static func modifiedAt(_ path: String) -> Date? {
@@ -2765,10 +2872,19 @@ final class VM: ObservableObject {
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
         // 上限 30 秒（150 × 0.2s）：terminate 卡住时宁可不重启，也绝不再开
         // 第二个实例。旧写法是「先拉后杀」，把顺序反过来就不会重叠了。
+        // open 必须重试。2026-12-14 11:26 实测：换装正好落在这个窗口里，
+        // 旧的 /Applications 目录被删掉、新的还没到位，`open` 当场失败，
+        // 脚本不检查返回值 —— 用户看到的就是「点了重新启动，什么也没发生」。
+        // 现在最多试 5 次（间隔 1 秒），全都失败就把原因写进 update.log，
+        // 下一次打开 App 时至少能查。
         p.arguments = ["-c",
             "i=0; while kill -0 \(pid) 2>/dev/null; do i=$((i+1)); "
             + "[ $i -ge 150 ] && exit 0; sleep 0.2; done; "
-            + "/usr/bin/open \"\(path)\""]
+            + "n=0; while [ $n -lt 5 ]; do n=$((n+1)); "
+            + "/usr/bin/open \"\(path)\" && exit 0; sleep 1; done; "
+            + "printf '# %s 重启失败:open %s 五次都没成功\\n' "
+            + "\"$(date \"+%Y-%m-%d %H:%M:%S\")\" \"\(path)\" "
+            + ">> \"$HOME/.claude-switcher/update.log\""]
         do {
             try p.run()
         } catch {
@@ -3571,8 +3687,8 @@ private struct GuardBand: View {
 
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
-    /// 心跳是否新鲜。巡检 10s 一轮,连丢两轮(26s)才算失联 ——
-    /// 一次 curl 抖动不该让界面闪红。
+    /// 心跳是否新鲜。判据是 `vm.beatTimeout`（90s，见那边的注释：一轮最坏 35s，
+    /// 原来的 26s 会让**正常工作的巡检**自己报「失联」）。
     private var fresh: Bool {
         guard vm.guarding else { return false }
         guard let beat = vm.lastBeat else { return true }   // 刚起,第一轮还没跑完
@@ -3589,7 +3705,10 @@ private struct GuardBand: View {
         // 演练期间巡检是**我们主动停的**,不是它自己掉了 —— 不区分的话,
         // 用户点完「复验」会看到带子翻成「巡检未启动」,以为演练把守护弄坏了。
         if vm.drilling { return "巡检已暂停" }
-        if vm.intercepted { return vm.interceptionShortTitle }
+        // 熔断后守护带只讲**守护自己的状态**。「Claude 关掉没有」是结论区的事
+        // （标题 + 结论行 + 清单都在一起），带子再抄一遍「已拦截并关闭 Claude」，
+        // 屏幕上就有四处在说同一句话，而且它把「守护停了」这个真正的新信息盖住了。
+        if vm.intercepted { return "守护已停止" }
         if !vm.guarding { return "巡检未启动" }
         return fresh ? "运行巡检中" : "巡检失联"
     }
@@ -3980,7 +4099,12 @@ struct ContentView: View {
     private var heroVerdict: Verdict {
         let s = healthSummary
         if vm.intercepted {
-            return Verdict(short: s.badge, text: "\(vm.interceptionShortTitle) · \(interceptedReason)", color: s.color)
+            // 结论行只写「为什么」。原来这里是
+            // 「已拦截并关闭 Claude · 出口探测确认失败 1 轮:系统代理腿三次失败 · curl:35/35…」
+            // —— 前半句和标题/徽章/守护带重复，后半句是 curl 退出码，用户读到的
+            // 就是三个 35 和一句「腿」。原因现在由 core 写成人话（「出口连不上：
+            // TLS 握手失败 · Clash 内核可达 664ms」），这里原样显示，不再拼前缀。
+            return Verdict(short: s.badge, text: interceptedReason, color: s.color)
         }
         switch vm.phase {
         case .checking, .fixing, .switching:
@@ -4023,7 +4147,7 @@ struct ContentView: View {
             // 转着的那段就隐身到哪儿 —— 截图上看起来就是一圈断掉的橙环,
             // 既不是进度也不是转圈。核对时的进度由下面两张卡的进度条负责,
             // 这枚环只做一件事:证明它还在动。
-            if !heroBusy {
+            if !heroBusy && !vm.intercepted {
                 Circle()
                     .trim(from: 0, to: ringProgress)
                     .stroke(healthSummary.color,
@@ -4031,7 +4155,25 @@ struct ContentView: View {
                     .rotationEffect(.degrees(-90))
                     .animation(.easeInOut(duration: Motion.emphasis), value: ringProgress)
             }
-            if heroBusy {
+            if vm.intercepted {
+                // 已拦截时**整圈都不填**。
+                //
+                // 弧长是按「通过项数 / 总项数」算的：16 项在熔断前全都过了，
+                // 于是屏幕上是一整圈红色的 16/16 —— 它读起来像「100%，很好」，
+                // 而同一屏的徽章写着「已拦截」。用户 2026-12-14 就是被这一对
+                // 互相矛盾的图形问住的。熔断之后那 16 项是**上一次**的结果，
+                // 拿它当现在的结论本来就不对，所以环里改成一个停止符：
+                // 一眼看到「停了」，不看到任何百分比。
+                VStack(spacing: 5) {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(healthSummary.color)
+                    Text("已停止")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .tracking(0.6)
+                        .foregroundColor(ClaudeTheme.muted)
+                }
+            } else if heroBusy {
                 // 转的就是**这圈环本身**,不是环里另放一个小圈。
                 //
                 // 试过两版都不对:先是系统 ProgressView(缩到 8pt 只剩一颗灰点),
@@ -4069,8 +4211,12 @@ struct ContentView: View {
         .frame(width: Self.ringSize, height: Self.ringSize)
         // 环里只数 16 项，但读屏的人也该听到「16 项之外还有发现」——
         // 否则一句「16 项中 16 项通过」就把后面的清单盖掉了。
-        .accessibilityLabel("\(vm.rows.count) 项中 \(passedCount) 项通过，\(heroVerdict.text)"
-                            + (vm.notices.isEmpty ? "" : "。另有 \(vm.notices.count) 项发现"))
+        // 已拦截时不念通过数：那 16 项是熔断前的旧结果。
+        .accessibilityLabel(vm.intercepted
+                            ? "已拦截，Claude 已停止，\(heroVerdict.text)"
+                              + (vm.notices.isEmpty ? "" : "。另有 \(vm.notices.count) 项发现")
+                            : "\(vm.rows.count) 项中 \(passedCount) 项通过，\(heroVerdict.text)"
+                              + (vm.notices.isEmpty ? "" : "。另有 \(vm.notices.count) 项发现"))
     }
 
     /// 环径与描边。92 / 3 是「环是边框、数字是主体」的那一档；
@@ -4242,7 +4388,13 @@ struct ContentView: View {
     /// 标题只写「状态」,结论写「能不能用」。两者分工,不互相重复:
     /// 之前标题和徽章都写「已拦截」,同一句话说两遍。
     private var heroTitle: String {
-        if vm.intercepted { return "已停止" }
+        if vm.intercepted {
+            // 标题回答「Claude 现在怎么了」，这是用户唯一先想知道的事。
+            // 三种结局分开写，因为处理方式不同：没关掉要手动退，没开就不用管。
+            if vm.stopStillRunning == true { return "Claude 没能关掉" }
+            if vm.stopWasRunning == false { return "拦截时它没在运行" }
+            return "Claude 已停止"
+        }
         switch vm.phase {
         case .checking: return vm.installing ? "正在安装系统组件" : "正在检查"
         case .fixing: return "正在修复"
@@ -4254,7 +4406,23 @@ struct ContentView: View {
     }
 
     private var heroDetail: String {
-        if vm.intercepted { return interceptedReason }
+        if vm.intercepted {
+            // 原因**只写一次**：它已经在结论行（13pt，能折两行）里说完了，
+            // 这里再抄一遍就是 2026-12-14 截图里那三行同样的字。
+            // 元信息这一行留给「接下来做什么」—— 用户看完「为什么」，
+            // 下一个问题必然是「那我现在怎么办」。
+            if vm.stopStillRunning == true {
+                return "它没退干净，请手动退出 Claude 后点「重新检查」"
+            }
+            if vm.stopWasRunning == false {
+                return "不用再关一次 · 处理好网络后点「重新检查」"
+            }
+            // Duet 常驻后台，熔断时它往往才是真正在裸连重试的那个。
+            if vm.stopIncludedDuet {
+                return "Claude Duet 也一起关了 · 处理好网络后点「重新检查」"
+            }
+            return "处理好网络后点「重新检查」，通过就恢复守护"
+        }
         switch vm.phase {
         case .checking:
             if vm.installing { return vm.installMessage }
@@ -5372,7 +5540,9 @@ struct ContentView: View {
     /// 拦截原因掐到一行读得完的长度。原文是十几项检查拼起来的一句话,
     /// 动辄两三百字,原样铺开就成了满屏跑马灯。
     private func shortReason(_ value: String) -> String {
-        let flat = value
+        // 页脚这一行是「最近一次为什么被停」，同样不能念 curl 退出码和「腿」：
+        // 老记录还留在 incidents.log 里，升级不会改写它。
+        let flat = VM.plainStopReason(value)
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "  ", with: " ")
             .trimmingCharacters(in: .whitespaces)

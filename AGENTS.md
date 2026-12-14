@@ -284,6 +284,7 @@ App 检查入口已改为 `checkdetail --json`：JSON 成功时按 `reportRowMap
    - **误杀靠把探测做准，不靠多等几轮**。一轮固定为：系统代理（10s）→ 隔 1s 复检（6s）→ 隔 3s 第三探（6s）→ 断。`WATCH_MISS_LIMIT` 默认 **1**，第一轮确认就熔断。第三探是 2026-12-14 加的一刀：实测失败形态是 `curl:35/35(TLS 握手失败)`，两探只隔 1 秒会同时落进同一个 1–2 秒的 TLS 微窗口（随后 2 秒间隔连测 12 次全通），加这一刀挡掉自愈抖动，代价是判定晚 3 秒。
    - **内核通道说「可达」不许豁免**。v1.8.28 在这里 `return 0`，实测把真故障免掉了：Claude 桌面版自己就走系统代理（本机日志 `dialling wss://bridge.claudeusercontent.com through the system's https proxy`）。问内核**只为写清原因**——「代理配置/系统代理挂了」和「节点/内核也死了」处理方式不同，但两者都必须停。熔断文案要带上这个原因（`WATCH_MISS_REASON`），不能只写「代理可能已断」。
    - 内核通道的超时必须给 6s：实测同一个出口 2.5s 超时时 8 次里 7 次失败、4s 时 6 次里 1 次、6s 时 6 次全通（节点延迟始终 240~285ms）——**那是建链开销，不是节点抖动**。
+   - **「断」按 Claude 的通道判，不按测速目标判**（2026-12-14 实测）。三探全空之后、问内核之前，先用 `watch_probe_claude` 打 Claude 自己那两条地址（`bridge.claudeusercontent.com`、`api.anthropic.com`，默认 6s，任一条能完成 TLS 握手就算通）：通了就 `return 0`、只记日志，**不熔断**。依据是 12 分钟对照：`cloudflare.cdn-cgi/trace` 的 TLS 握手成段失败（`rc=35`）时，同一瞬间经同一出口的 apple 与明文 HTTP 都通；另一段里 `api.anthropic.com` 6s 超时（`rc=28`）而 trace 与 bridge 都通。每个目标各有各的抖动，把单一测速目标当唯一判据，熔断掐掉的是用户正在用的会话。注意这一问**不是** 3.1 里禁掉的那个内核豁免：它不走 `/proxies/.../delay`、不走 unix socket、不是明文 HTTP，仍是同一条系统代理腿上的 HTTPS，只是目标换成了 Claude 真正在连的地址。`WATCH_MISS_LIMIT` 仍是 1，三次 trace + 两条 Claude 通道全空才停。
    - 判据参数（`WATCH_PROBE_TIMEOUT` / `WATCH_PROBE_RETRY_TIMEOUT` / `WATCH_CONFIRM_GAP` / `WATCH_CONFIRM_GAP2` / `WATCH_EXIT_TIMEOUT_MS` / `WATCH_EXIT_RETRY_MS` / `WATCH_MISS_LIMIT`）只放在脚本头部判据区并带 `:-` 兜底。
 
 3.1.1 **Claude 在跑时，不许碰它的链路**（2026-12-14 事故）。那天我在用户跑 Claude 时做了四件事：刷 root 守护（含 `dscacheutil -flushcache` + `HUP mDNSResponder`）、`pkill` App 换版本、对同一出口连做 24 次 delay 测量、把 858 项全量测试连跑三遍。会话被挤断（Claude 日志 `socket closed: 1006` / `TypeError: Failed to fetch`），而检查 16 项全 ok —— **出口 IP 没变，「出口一致」永远看得见通过，看不见被挤**。所以：
@@ -311,7 +312,35 @@ App 检查入口已改为 `checkdetail --json`：JSON 成功时按 `reportRowMap
    - 熔断只有「最近拦截」一行灰字。要合并成一条并带 `×N`：一次抖动和「一直在断」在屏上必须长得不一样。
    - `HealthSummary.evaluate` 只看 `rows`，全绿就返回「全部通过」——**16 项以外发生什么都影响不了这句话**。现在签名是 `evaluate(_ rows:found: [CheckNotice])`，有 `found` 时返回 `.notice` 并在结论里点名第一条；环里仍是 `16/16`（那 16 项确实过了），颜色跟结论走。
 
-   实现约束：清单渲染在 `heroCard` 里、结论行正下方（放 sheet / 历史面板 = 没显示）；每行必须同时有「哪一条 / 坏成什么样 / 几点」；**不新增任何网络探测**（这段存在的场合就是网络在抖）；`noticeWindow = 45 分钟` 之外的巡检报告不许摆成「现在」。改这段前先看 `tests/test_hero_semantics.py` 的三条静态断言和 `MenuBarModelTests` 的 `node_health_*` / `probe_fuse_is_listed` 四个场景。
+   实现约束：清单渲染在 `heroCard` 里、结论行正下方（放 sheet / 历史面板 = 没显示）；每行必须同时有「哪一条 / 坏成什么样 / 几点」；**不新增任何网络探测**（这段存在的场合就是网络在抖）；`noticeWindow = 45 分钟` 之外的巡检报告不许摆成「现在」。改这段前先看 `tests/test_hero_semantics.py` 的静态断言和 `MenuBarModelTests` 的 `node_health_*` / `probe_fuse_is_listed` / `fuse_notice_absent_while_intercepted` 场景。
+
+3.3.1 **出口只有一个，界面不许读「备选」**（2026-12-14 用户原话：「我们他妈的只能有一个出口，你在哪里备选你妈呢」）。Claude 的出口是单一事实：一条固定的 `66.17.65.38`。`node-health.txt` 里 `(备选)` 的行**一律不读**；如果整份报告只有备选超时，界面上一个字都不摆，`HealthSummary` 也仍是 `ok`（`spare_exit_is_not_a_finding`）。同时配置里不许留第二条：`🏠 固定IP·美国-阿什本`（同一个 server、换上游 dialer）已从 `🧠 AI·干净IP` 与 `🏠 固定IP·容灾` 删除。理由不只是噪音：Fallback 组在 `max-failed-times: 3` 之后会切到那条已经死掉的线路，表现就是「什么都没做却断了」。改这里之前先问一句「这条会不会改变 Claude 的出口 IP」——会，就是 bug。
+
+3.4 **界面文案先人话、再证据**（2026-12-14 用户连问三个「这是什么鬼」：「备用出口是怎么回事」「（出口）探测这个是什么鬼」「怎么还是这样的」）。
+
+   - **熔断原因是给人读的**，会进横幅、系统通知和异常清单。唯一允许的形态是
+     `出口连不上 · TLS 握手失败，但 Clash 内核可达 664ms（本机代理设置异常）`。
+     curl 退出码只进 `watch.log`：`watch_curl_note` 产 `curl:35/35/35(TLS 握手失败)`，
+     `watch_curl_plain` 产用户可见的那半句（同一原因不重复写）。「腿」「探测轮次」
+     这类内部叫法不许出现在用户可见文本里（`test_fuse_reason_is_plain_language`）。
+   - **清单标题写「什么坏了」**：`备选出口超时` / `出口连不上` / `出口 IP 变了`。
+     「备用出口」是内部叫法、「出口探测」是机制名，用户在自己的网关上对不上它们。
+     而且**因和果必须同一行**：`🏠 固定IP·美国-阿什本 超时 · 当前没走它 · 不影响启动`
+     —— 标题说「坏」、结论说「不影响启动」而不解释为什么，人就只能来问。
+   - **一句事实只说一次**。原因的唯一落点是结论行（13pt，能折两行）；元信息行说
+     下一步动作（「处理好网络后点「重新检查」」）；守护带只说守护停没停；
+     已拦截时清单不再重复列这条熔断。禁止同一件事在标题/徽章/结论/守护带里换三种说法
+     （`test_stop_reason_is_written_once`、`fuse_notice_absent_while_intercepted`）。
+   - **拦截态不许再显示通过率**。`16/16` 是熔断**之前**的结果，和「已拦截」摆在同一屏
+     就是自相矛盾（用户原话「怎么还是这样的」）。环里改画停止符，弧不填
+     （`test_ring_shows_a_stop_mark_not_a_percentage_when_intercepted`）。
+
+3.5 **心跳覆盖「单个步骤」，不覆盖「一整轮」**。加第三探之后一轮最坏 35s（三探 26s +
+   内核两腿 9s），整轮 `check` 8~25s。所以 `watch()` 在**循环开头**和**整轮检查之前**
+   各吐一次 `BEAT:`，App 的 `beatTimeout` 取 90s（单步上界的 2.5 倍）。原来的 26s
+   比一轮还短，巡检正常工作也必然超时，界面就报「巡检失联」——2026-12-14 用户截图
+   里那条红字正是这么来的。改这个数之前先算一轮最坏耗时，别拿「10 秒一轮」的旧印象
+   套（`test_heartbeat_survives_a_slow_round`、`test_heartbeat_timeout_covers_a_slow_round`）。
 
 4. **停 Claude 必须落到 `pkill`**。`osascript quit` 对 Tauri/Electron 应用经常无响应，等 3 秒仍在就直接 `pkill`，同时清掉 `claude-code/cli.js` 与 `@anthropic-ai/claude-code` 两类 CLI 进程。少清一类，就会留下一个还在发请求的进程。
 5. **`TERM`/`INT` 的 trap 里必须 `exit`**。bash 的 trap 执行完会回到被中断的地方继续跑，只删 pidfile 不 `exit` 的话，App 的 `terminate()` 压根停不下巡检——实测就是这样每重启一次 App 就多一个孤儿守护，各自拿一份基线判出口。`EXIT` 分支只做清理，不要 `exit`（会递归）。

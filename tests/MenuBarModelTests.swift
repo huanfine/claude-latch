@@ -889,30 +889,48 @@ struct MenuBarModelTests {
             case "node_health_warn_is_listed":
                 // 2026-12-14 用户原话:「我们检测到什么有问题直接显示在列表里面,
                 // 不是显示 16 通过,用户都不知道哪里出了问题」。
-                // 当天 16 项全绿,备用出口连续超时,屏上只有「16/16 通过」。
+                // 注意：只报**当前出口**。用户同一天还说过「我们只能有一个出口,
+                // 你在哪里备选」—— 备选那几行不读（见 spare_exit_is_not_a_finding）。
                 try f.write("node-health.txt", """
-                节点巡检 12-14 09:25:40 组=🏠 固定IP·容灾 测=23 耗时=31s
-                出口  🏠 固定IP·经良心云=336ms(当前)
-                出口  🏠 固定IP·美国-阿什本=超时(备选)
-                池 🏠 固定IP·容灾=1/2 超时 · 连续超时: 🏠 固定IP·美国-阿什本
-                结论=warn 当前出口可用,但备用出口不可用,当前出口尚可
+                节点巡检 12-14 09:25:40 组=🏠 固定IP·容灾 测=1 耗时=12s
+                出口  🏠 固定IP·经良心云=超时(当前)
+                池 🏠 固定IP·容灾=1/1 超时 · 连续超时: 🏠 固定IP·经良心云
+                结论=warn 当前出口不可用
 
                 """)
                 let vm = f.vm()
                 vm.loadNotices(force: true)
-                try expect(vm.notices.count == 1, "只该有备用出口这一条,实际 \(vm.notices)")
+                try expect(vm.notices.count == 1, "只该有当前出口这一条,实际 \(vm.notices)")
                 let notice = vm.notices[0]
-                try expect(notice.title == "备用出口", "标题要说清是哪一类,实际 \(notice.title)")
-                // 节点名必须进清单:只说「备用出口不可用」,用户还是不知道修哪条。
-                try expect(notice.detail.contains("美国-阿什本"), "必须点名死掉的是哪一跳,实际 \(notice.detail)")
+                try expect(notice.title == "出口超时", "标题要说清什么坏了,实际 \(notice.title)")
+                // 节点名必须进清单:只说「出口超时」,用户还是不知道修哪条。
+                try expect(notice.detail.contains("经良心云"), "必须点名是哪一条,实际 \(notice.detail)")
+                try expect(notice.detail.contains("正在使用"), "要说清 Claude 正在走它,实际 \(notice.detail)")
                 try expect(notice.stamp == "09:25", "带上巡检时刻,实际 \(notice.stamp)")
                 // 结论不许再说「全部通过」——环里仍是 16/16(那 16 项确实过了)。
                 let rows = auditKeys.map { CheckRow(name: $0, icon: "circle", canDisable: false, state: .ok) }
                 let summary = HealthSummary.evaluate(rows, found: vm.notices)
                 try expect(summary.level == .notice, "有发现时结论不能是 ok,实际 \(summary.level)")
                 try expect(!summary.headline.contains("全部通过"), "16 项之外有事时不能说全部通过,实际 \(summary.headline)")
-                try expect(summary.headline.contains("美国-阿什本"), "结论要点名是哪一条,实际 \(summary.headline)")
-                try expect(summary.headline.contains("不影响启动"), "备用出口坏掉不该拦启动,实际 \(summary.headline)")
+                try expect(summary.headline == "出口超时，Claude 可能连不上", "结论要独立成句,实际 \(summary.headline)")
+            case "spare_exit_is_not_a_finding":
+                // 「我们只能有一个出口」。容灾组里那条从前叫「备选」的线不是发现:
+                // Claude 不走它,它的死活既不该上屏,也不该让结论变成 notice。
+                try f.write("node-health.txt", """
+                节点巡检 12-14 09:25:40 组=🏠 固定IP·容灾 测=2 耗时=26s
+                出口  🏠 固定IP·经良心云=255ms(当前)
+                出口  🏠 固定IP·美国-阿什本=超时(备选)
+                池 🏠 固定IP·容灾=1/2 超时
+                结论=warn 当前出口可用,但备用出口不可用,当前出口尚可
+
+                """)
+                let vm = f.vm()
+                vm.loadNotices(force: true)
+                try expect(vm.notices.isEmpty, "备选出口不是发现,实际 \(vm.notices)")
+                let rows = auditKeys.map { CheckRow(name: $0, icon: "circle", canDisable: false, state: .ok) }
+                let summary = HealthSummary.evaluate(rows, found: vm.notices)
+                try expect(summary.level == .ok, "只因备选超时就说「有问题」是误报,实际 \(summary.level)")
+                try expect(summary.headline.contains("全部通过"), "当前出口好着,就该说全部通过,实际 \(summary.headline)")
             case "node_health_ok_has_no_notice":
                 try f.write("node-health.txt", """
                 节点巡检 12-14 09:25:40 组=🏠 固定IP·容灾 测=23 耗时=31s
@@ -925,12 +943,12 @@ struct MenuBarModelTests {
                 vm.loadNotices(force: true)
                 try expect(vm.notices.isEmpty, "全绿的报告不该凭空造出一条发现,实际 \(vm.notices)")
             case "stale_node_health_notice_ignored":
-                // 两小时前的「备用出口超时」写的是两小时前的事。摆成「现在」等于
+                // 两小时前的「出口超时」写的是两小时前的事。摆成「现在」等于
                 // 把人往一个可能早就自愈的方向支 —— 保鲜期外直接不显示。
                 try f.write("node-health.txt", """
-                节点巡检 12-14 07:25:40 组=🏠 固定IP·容灾 测=23 耗时=31s
-                出口  🏠 固定IP·美国-阿什本=超时(备选)
-                结论=warn 当前出口可用,但备用出口不可用,当前出口尚可
+                节点巡检 12-14 07:25:40 组=🏠 固定IP·容灾 测=1 耗时=12s
+                出口  🏠 固定IP·经良心云=超时(当前)
+                结论=warn 当前出口不可用
 
                 """)
                 let vm = f.vm()
@@ -947,16 +965,56 @@ struct MenuBarModelTests {
                 clock.locale = Locale(identifier: "en_US_POSIX")
                 clock.dateFormat = "yyyy-MM-dd HH:mm:ss"
                 try f.write("incidents.log",
-                            "\(clock.string(from: Date().addingTimeInterval(-120)))\t代理断开\t出口探测确认失败 1 轮:系统代理腿两次失败\n"
-                            + "\(clock.string(from: Date().addingTimeInterval(-60)))\t代理断开\t出口探测确认失败 1 轮:系统代理那条腿两次都断\n")
+                            "\(clock.string(from: Date().addingTimeInterval(-120)))\t代理断开\t出口连不上 · TLS 握手失败，Clash 内核可达 664ms（本机代理端口异常）\n"
+                            + "\(clock.string(from: Date().addingTimeInterval(-60)))\t代理断开\t出口连不上 · TLS 握手失败，Clash 内核也连不上\n")
                 let vm = f.vm()
                 vm.loadNotices(force: true)
                 try expect(vm.notices.count == 1, "两条熔断合成一条,实际 \(vm.notices)")
                 let notice = vm.notices[0]
-                try expect(notice.title == "出口探测", "标题应是出口探测,实际 \(notice.title)")
+                // 「出口探测」是探测机制的名字,用户看不见谁在探,只看得见网断了。
+                try expect(notice.title == "出口断过", "标题要用过去时(现在没在拦),实际 \(notice.title)")
                 try expect(notice.level == .fail, "熔断是已经动过手的事实,不是预警")
-                try expect(notice.detail.contains("两次都断"), "原因要带最近那条的原文,实际 \(notice.detail)")
+                try expect(notice.detail.contains("TLS 握手失败"), "原因要带最近那条的原文,实际 \(notice.detail)")
+                try expect(!notice.detail.contains("curl:"), "curl 退出码属于 watch.log,不该进清单")
                 try expect(notice.stamp.contains("×2"), "同一次持续断连要显成次数,实际 \(notice.stamp)")
+            case "legacy_stop_reason_is_translated":
+                // 升级不会改写 incidents.log：40 分钟内那几条老记录照样摆进清单，
+                // 而它们写的是「出口探测确认失败 1 轮:系统代理腿三次失败 ·
+                // curl:35/35/35(TLS 握手失败),内核通道也不可达」—— 用户问
+                // 「这是什么鬼」的就是这一行。翻译只改措辞，不改事实。
+                let legacy = "出口探测确认失败 1 轮:系统代理腿三次失败 · curl:35/35/35(TLS 握手失败),内核通道也不可达"
+                let plain = VM.plainStopReason(legacy)
+                try expect(!plain.contains("curl:"), "退出码只该留在 watch.log，实际 \(plain)")
+                try expect(!plain.contains("腿"), "「腿」是内部叫法，实际 \(plain)")
+                try expect(!plain.contains("出口探测确认失败"), "轮次前缀是内部计数，实际 \(plain)")
+                try expect(plain.contains("出口三次没连上"), "要说清是什么断了，实际 \(plain)")
+                try expect(plain.contains("TLS 握手失败"), "原因本身不能丢，实际 \(plain)")
+                try expect(plain.contains("Clash 内核也连不上"), "内核那条腿的结论要说人话，实际 \(plain)")
+                // 新格式本来就是人话：翻译必须是空操作，别把新文案搅坏。
+                let fresh = "出口连不上 · TLS 握手失败，但 Clash 内核可达 664ms（本机代理设置异常）"
+                try expect(VM.plainStopReason(fresh) == fresh, "新原因不许被二次加工，实际 \(VM.plainStopReason(fresh))")
+                // 清单第一列已经写了「出口连不上」，第二列不许再抄一遍开头。
+                try expect(VM.dropTitlePrefix(fresh) == "TLS 握手失败，但 Clash 内核可达 664ms（本机代理设置异常）",
+                           "标题重复的前缀要剥掉，实际 \(VM.dropTitlePrefix(fresh))")
+                try expect(VM.dropTitlePrefix(plain) == "TLS 握手失败,Clash 内核也连不上",
+                           "老记录的「出口N次没连上」也要剥掉，实际 \(VM.dropTitlePrefix(plain))")
+            case "fuse_notice_absent_while_intercepted":
+                // 已拦截时，标题/结论/守护带说的都是这件事。清单再抄一遍，
+                // 同一屏就有三份同样的字（2026-12-14 截图）。
+                let clock = DateFormatter()
+                clock.locale = Locale(identifier: "en_US_POSIX")
+                clock.dateFormat = "yyyy-MM-dd HH:mm:ss"
+                let reason = "出口连不上 · TLS 握手失败，Clash 内核也连不上"
+                try f.write("incidents.log",
+                            "\(clock.string(from: Date()))\t代理断开\t\(reason)\n")
+                let vm = f.vm()
+                vm.start(); try f.idle(vm)
+                try spin { f.rawCalls.contains("watch 10 6") }
+                try f.write("watch-stop", reason)
+                try spin { vm.intercepted }
+                try expect(vm.banner.contains("出口连不上"), "横幅要带人话原因,实际 \(vm.banner)")
+                try expect(!vm.notices.contains { $0.id == "probe:fuse" },
+                           "已拦截时清单不该再抄一遍熔断原因,实际 \(vm.notices)")
             case "update_rollback_legacy_notice":
                 try f.write("update-rollback.txt", "2026-11-28 10:00:00|代理内核退化为 fail\n")
                 let vm = f.vm()

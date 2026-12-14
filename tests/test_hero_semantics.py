@@ -151,5 +151,62 @@ class HeroSemanticsTests(unittest.TestCase):
             self.assertIn(token, body, f"发现清单每行要带 {token}")
 
 
+    def test_ring_shows_a_stop_mark_not_a_percentage_when_intercepted(self):
+        """熔断之后，环里不许再出现「16/16」。
+
+        那 16 项是熔断**之前**的结果。2026-12-14 截图里，环是一整圈红的 16/16，
+        徽章写着「已拦截」—— 一个说「全过了」，一个说「停了」，用户只能来问
+        「怎么还是这样的」。现在拦截态整圈不填，环里是一个停止符。
+        """
+        ring = block(self.code, "private var healthRing: some View {",
+                     "private static let ringSize")
+        self.assertIn("vm.intercepted", ring, "环必须知道拦截态")
+        self.assertIn("stop.fill", ring, "拦截态要画停止符，不是百分比")
+        # 弧（通过率）与数字都只许在非拦截态画：两处都要有这道闸。
+        arc = block(ring, "if !heroBusy", "if vm.intercepted {")
+        self.assertIn("!vm.intercepted", arc, "通过率弧在拦截态必须不画")
+        self.assertLess(ring.index("if vm.intercepted {"), ring.index('Text("项通过")'),
+                        "拦截态那一支要在「项通过」之前返回，否则两个都会画")
+
+    def test_stop_reason_is_written_once(self):
+        """熔断原因只出现一次，而且出现在能读两行的那一行。
+
+        原来同一句话在屏上出现四遍：标题、结论行（前缀 + 原因）、元信息行、
+        守护带标题。原因现在由 core 写成人话（「出口连不上 · TLS 握手失败，
+        但 Clash 内核可达 664ms」），只放在结论行。
+        """
+        detail = block(self.code, "private var heroDetail: String {",
+                       "private func pendingSummary")
+        detail_intercepted = detail.split("if vm.intercepted {", 1)[1].split("switch vm.phase", 1)[0]
+        self.assertNotIn("interceptedReason", detail_intercepted,
+                         "元信息行不许再抄一遍原因，它该说「接下来做什么」")
+        self.assertIn("重新检查", detail_intercepted, "元信息行要给下一步动作")
+
+        verdict = block(self.code, "private var heroVerdict: Verdict {",
+                        "private var passedCount")
+        self.assertIn("text: interceptedReason", verdict,
+                      "结论行是原因的唯一落点")
+        self.assertNotIn("interceptionShortTitle", verdict,
+                         "「已拦截并关闭 Claude」已经由标题说过了")
+
+        band = block(self.code, "private struct GuardBand: View {",
+                     "struct ContentView: View {")
+        self.assertIn('if vm.intercepted { return "守护已停止" }', band,
+                      "守护带只说「守护停了」，不再复述 Claude 关掉没有")
+
+    def test_heartbeat_timeout_covers_a_slow_round(self):
+        """失联阈值必须盖得住**一轮最坏耗时**，否则正常巡检会自己报红。
+
+        一轮 = 三探 26s + 内核两腿 9s ≈ 35s。原来的 26s 比它小，巡检好好跑着
+        屏幕上却写「超过 26 秒没收到心跳」。
+        """
+        import re
+        m = re.search(r"let beatTimeout: TimeInterval = (\d+)", self.code)
+        self.assertIsNotNone(m, "beatTimeout 必须是一个可读的常量")
+        self.assertGreaterEqual(int(m.group(1)), 60,
+                                "阈值低于一轮最坏耗时（35s+）就会误报失联；"
+                                "顺手改回 26 会让巡检正常工作时也报红")
+
+
 if __name__ == "__main__":
     unittest.main()

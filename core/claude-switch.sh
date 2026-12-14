@@ -8325,6 +8325,21 @@ WATCH_EXIT_RETRY_MS="${WATCH_EXIT_RETRY_MS:-3000}"
 # 连失几轮才熔断。**默认 1**:一轮走到这里已经是「系统代理三次 + 内核两刀」
 # 五次探测全空,这就是确认过的断,不需要再等 —— 等待期间 Claude 仍在拿坏路发请求。
 WATCH_MISS_LIMIT="${WATCH_MISS_LIMIT:-1}"
+# 判「断」之前先问 Claude 自己的两条通道(同一条系统代理腿、同样的 HTTPS,
+# 只是目标换成 Claude 真正在连的地址)。为什么要这一问:
+# 2026-12-14 12 分钟对照里,cloudflare trace 的 TLS 握手成段失败(rc=35)时,
+# 同一瞬间经同一出口的 apple 与明文 HTTP 都通;另一段里 api.anthropic.com
+# 6s 超时,而 trace 与 bridge 都通。**「某一条探测目标抖了」和「出口断了」
+# 是两件事**:拿一个跟 Claude 无关的目标当唯一判据,误熔断掉的是用户正在用的
+# 会话 —— 这正是用户 12-14 骂的那件事(「我他妈在跑 Claude 的时候你乱动网络」)。
+# 这不是给内核那条腿豁免(那条是另一条通道、另一种传输),这里走的仍是同一条
+# 系统代理腿;判据从「一个无关目标」换成「Claude 的两条真实通道」。三次全空 +
+# Claude 两条通道都连不上,才叫确认过的断。WATCH_MISS_LIMIT 仍是 1。
+WATCH_CLAUDE_PROBE="${WATCH_CLAUDE_PROBE:-1}"
+WATCH_CLAUDE_TIMEOUT="${WATCH_CLAUDE_TIMEOUT:-6}"
+# 只握手,不碰业务接口:两个地址都不带凭据,GET 一次拿到 4xx 也算通 ——
+# 我们要的只是「TCP+TLS 建得起来」。任一条通就算出口通(它们各自的抖动不同步)。
+WATCH_CLAUDE_URLS="${WATCH_CLAUDE_URLS:-https://bridge.claudeusercontent.com https://api.anthropic.com}"
 
 node_health_due() {
     local ts now
@@ -8777,6 +8792,16 @@ watch_probe_ip() {
 }
 
 # curl 退出码 → 可读短语。只翻译常见的几个,其余原样带数字:
+# Claude 自己的通道能不能建起来。只做 TLS 握手(GET 到 4xx 也算通)——
+# 判「出口断没断」要看 Claude 真正在连的地址,不是某个测速目标。
+watch_probe_claude() {
+    local tmo="${1:-6}" u
+    for u in ${WATCH_CLAUDE_URLS:-}; do
+        curl -s -o /dev/null --max-time "$tmo" "$u" 2>/dev/null && return 0
+    done
+    return 1
+}
+
 # 编一个不认识的解释,比留数字更糟。
 watch_curl_why() {
     case "${1:-0}" in
@@ -8811,8 +8836,31 @@ watch_curl_note() {
 
 
 
+# 用户看得见的那半句。`watch_curl_note` 里的 `curl:35/35/35(TLS 握手失败)` 是给
+# 日志的：三个数字对排查有用，对用户没用 —— 2026-12-14 用户的原话是
+# 「触头探测这个是什么鬼」。熔断原因会进横幅、系统通知和异常清单，
+# 所以这里只留「为什么连不上」，退出码一个字都不带。
+# 成功就返回空（不占字数）。
+watch_curl_plain() {
+    local a="${1:-0}" b="${2:-0}" c="${3:-0}" why w
+    if [ "$a" = "0" ] && [ "$b" = "0" ] && [ "$c" = "0" ]; then
+        return 0
+    fi
+    why="$(watch_curl_why "$a")"
+    w="$(watch_curl_why "$b")"
+    if [ "$w" != "$why" ]; then why="$why/$w"; fi
+    # 第三码和前两个里的任意一个相同就不要再拼一遍。用 case 做「已包含」判断，
+    # 免得为去重再起一个 grep。
+    w="$(watch_curl_why "$c")"
+    case "$why" in
+        *"$w"*) : ;;
+        *) why="$why/$w" ;;
+    esac
+    printf '%s' "$why"
+}
+
 watch_cycle() {
-    local ip key kd rc1=0 rc2=0 rc3=0 note=""
+    local ip key kd rc1=0 rc2=0 rc3=0 note="" plain=""
     WATCH_MISS_REASON=""
     ip=$(watch_probe_ip "${WATCH_PROBE_TIMEOUT:-10}") || rc1=$?
     if [ -z "$ip" ]; then
@@ -8843,19 +8891,32 @@ watch_cycle() {
         # 而原来的日志只写「两次失败」,等于把唯一的证据扔了。
         note="$(watch_curl_note "$rc1" "$rc2" "$rc3")"
         [ -n "$note" ] && note=" · $note"
+        # 进横幅/通知/清单的那半句不带 curl 数字（见 watch_curl_plain）。
+        plain="$(watch_curl_plain "$rc1" "$rc2" "$rc3")"
+        [ -n "$plain" ] || plain="连不上出口"
+        # 先问 Claude 自己的两条通道。它通 = 出口通,只是那个 trace 目标抖了 ——
+        # 这时熔断就是在掐用户正在用的会话。三次 trace 全空但 Claude 通道可达,
+        # 记一行日志、不计失败;IP 基线这一轮不更新(拿不到),下一轮/整轮 check 会补。
+        if [ "${WATCH_CLAUDE_PROBE:-1}" = "1" ] && watch_probe_claude "${WATCH_CLAUDE_TIMEOUT:-6}"; then
+            watch_log "trace 目标三次失败${note};Claude 通道可达 —— 出口没断,不计失败"
+            return 0
+        fi
         if type watch_exit_alive >/dev/null 2>&1; then
             kd=$(watch_exit_alive "${WATCH_EXIT_TIMEOUT_MS:-6000}")
             [ -n "$kd" ] || kd=$(watch_exit_alive "${WATCH_EXIT_RETRY_MS:-3000}")
             if [ -n "$kd" ]; then
-                WATCH_MISS_REASON="系统代理那条腿三次都断${note},内核通道仍可达 ${kd}ms(代理配置/系统代理异常)"
+                # 说人话。Claude 走的就是系统代理，这条断了对 Claude 就是断；
+                # 而内核那条通道还通，说明出口节点本身没死，问题在本机代理设置
+                # 这一层（系统代理/TUN）。这两件事的处理方式完全不同。
+                WATCH_MISS_REASON="${plain}，但 Clash 内核可达 ${kd}ms（本机代理设置异常）"
                 watch_log "判定断:系统代理腿三次失败${note};内核通道可达(${kd}ms) —— 按严格口径仍计失败"
                 return 2
             fi
-            WATCH_MISS_REASON="系统代理腿三次失败${note},内核通道也不可达"
+            WATCH_MISS_REASON="${plain}，Clash 内核也连不上"
             watch_log "判定断:系统代理腿三次失败${note},内核通道也不可达"
             return 2
         fi
-        WATCH_MISS_REASON="系统代理腿三次都断${note}(内核接口不可用,无法进一步判断)"
+        WATCH_MISS_REASON="${plain}，Clash 接口不可用"
         return 2
     fi
     key=$(ip_key "$ip")
@@ -8932,12 +8993,19 @@ watch() {
     watch_lock
     WATCH_K4=""; WATCH_K6=""; WATCH_STOP=""; WATCH_IP=""
     watch_log "watch 启动 interval=${interval}s full_every=${full_every} pid=$$"
-    # 每完成一轮巡逻吐一次心跳。界面靠它做「驻守中」的呼吸动画 ——
-    # 心跳必须来自真的跑完一轮,不能由界面自己循环,否则守护断了动画还在跳,
-    # 那比没有动画更糟:用户会以为一切正常。
+    # 心跳。界面靠它判断「守护还活着」—— 心跳必须由脚本自己吐,不能靠界面
+    # 自己循环,否则守护断了动画还在跳,那比没有动画更糟。
+    #
+    # 原来只在**跑完一轮之后**吐。加了第三探之后一轮最坏 35s(三探 26s + 内核
+    # 两腿 9s),整轮 check 更久,于是「心跳间隔」天然就超过了界面那个 26s 的
+    # 阈值 —— 巡检明明好好跑着,屏幕上报「巡检失联」。2026-12-14 用户截图里
+    # 那条红字就是这么来的。
+    # 现在每一步的**开始和结束**都吐一次:最坏间隔只剩单个步骤,而不是一整轮。
+    # 这仍然不撒谎:脚本真死了就没有下一次心跳。
     echo "BEAT:$(date +%s)"
     while :; do
         n=$((n + 1))
+        echo "BEAT:$(date +%s)"
         watch_cycle
         rc=$?
         case "$rc" in
@@ -8947,7 +9015,7 @@ watch() {
                 if [ "$miss" -ge "${WATCH_MISS_LIMIT:-1}" ]; then
                     # 原因由 watch_cycle 写:同样是「断」,"系统代理配置挂了"和
                     # "节点/内核死了"处理方式不同,不能都写一句「代理可能已断」。
-                    WATCH_STOP="出口探测确认失败 ${miss} 轮:${WATCH_MISS_REASON:-探测未通过}"
+                    WATCH_STOP="出口连不上 · ${WATCH_MISS_REASON:-探测未通过}"
                     stop_claude_now "$WATCH_STOP" "代理断开"
                     echo "STOP:$WATCH_STOP"
                     return 3
@@ -8958,6 +9026,9 @@ watch() {
         # 但先复检一次:一次 curl 抖动就杀进程,比漏判更让人受不了。
         # 出口变了不在此列 —— 那是 watch_cycle 当场判的,不重试。
         if [ "$n" -eq 1 ] || [ $((n % full_every)) -eq 0 ]; then
+            # 整轮 check 是一次没有上限的等待(实测 8~25s),开始前先吐一次心跳,
+            # 否则这一段就是「长得像死了」的那一段。
+            echo "BEAT:$(date +%s)"
             if ! out=$("${BASH:-/bin/bash}" "$0" check 2>&1); then
                 sleep 5
                 if ! out=$("${BASH:-/bin/bash}" "$0" check 2>&1); then

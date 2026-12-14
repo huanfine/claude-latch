@@ -430,7 +430,10 @@ curl() {{
     def test_dispatch_and_auto_wiring(self):
         sh = CORE.read_text(encoding="utf-8")
         self.assertIn("update-check) update_check", sh, "update-check 必须聚合两个通道")
-        self.assertIn("update-app) app_self_update", sh, "update-app 手动入口必须存在")
+        # 2026-12-14 起这个入口先过 live_guard(Claude 在跑就 SKIP),所以断言要
+        # 允许中间那段闸门 —— 原来写死 "update-app) app_self_update" 会误报。
+        self.assertRegex(sh, r"(?m)^\s*update-app\)[^\n]*app_self_update",
+                         "update-app 手动入口必须存在,且仍落到 app_self_update")
         self.assertIn("app_self_update --auto", sh, "--auto 必须接在 update 链路后")
         # busy guard / 熔断哨兵 / 开关读取的函数都在
         for fn in ("app_update_busy", "app_auto_update_enabled", "app_find_bundle"):
@@ -454,6 +457,22 @@ curl() {{
         self.assertIn("kill -0", body, "必须先等旧 pid 消失再 open")
         self.assertLess(body.index("kill -0"), body.index("/usr/bin/open"),
                         "顺序反了就回到「先拉后杀」")
+
+    def test_relaunch_retries_open_and_records_a_failure(self):
+        """「点了重新启动，什么也没发生」必须留下证据(2026-12-14 11:26)。
+
+        那次是换装窗口：/Applications 下旧的 bundle 已被删、新的还没到位，
+        `open` 当场失败，而脚本不看返回值 —— 用户看到的就是纯静默。
+        现在 open 最多试 5 次、间隔 1 秒，全失败就写 update.log。
+        """
+        app = (ROOT / "app/main.swift").read_text(encoding="utf-8")
+        start = app.index("func relaunchApp()")
+        body = app[start:app.index("\n    }\n", start)]
+        self.assertIn("while [ $n -lt 5 ]", body, "open 必须重试，换装窗口里一次不成很常见")
+        self.assertIn('>> \\"$HOME/.claude-switcher/update.log\\"', body,
+                      "五次都失败要写日志，否则下一次只能靠猜")
+        # 仍然不许退回到「先拉后杀」
+        self.assertNotIn("open -n", body)
 
 
 if __name__ == "__main__":
