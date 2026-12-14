@@ -1,4 +1,4 @@
-db9c790ae69ea88f3b0a448510ef08b9f757420515db9ed1f7e1ab39bba938eb  core/claude-switch.sh
+fd81c87a2037a378f325f522c45dd835243c8de25e177c8e37224645a4e1d70d  core/claude-switch.sh
 2c891f5f3cf392a6bb736dacc65a945afe89ae8e4d88e353b04fd1f9cd792ab1  core/stun-probe.py
 fe5f99e12c579d21060746f4e58052cf7908e6f8c0863893b04e3147a4588773  daemons/claude-bodyguard.sh
 f1d322549ebf010e5c56e079d25fdcd014e8a6aa70b34c01b358fba61bbe1c55  daemons/tz-watchdog.sh

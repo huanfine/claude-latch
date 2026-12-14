@@ -190,6 +190,8 @@ private final class Fixture {
                        installer: installer)
         // 拦截记录指到夹具目录:真实路径里是本机真实历史,断言会随环境飘。
         model.incidentsPath = root.appendingPathComponent("incidents.log").path
+        // 巡检报告同理:默认路径指向本机真实文件,断言会随这台机器当前状态飘。
+        model.nodeHealthPath = root.appendingPathComponent("node-health.txt").path
         VM.checksUpdatesOnStart = false
         return model
     }
@@ -199,6 +201,8 @@ private final class Fixture {
                        checkTimeout: 2, operationTimeout: 2, installTimeout: 2,
                        installer: installer)
         model.incidentsPath = root.appendingPathComponent("incidents.log").path
+        // 巡检报告同理:默认路径指向本机真实文件,断言会随这台机器当前状态飘。
+        model.nodeHealthPath = root.appendingPathComponent("node-health.txt").path
         VM.checksUpdatesOnStart = false
         return model
     }
@@ -882,6 +886,77 @@ struct MenuBarModelTests {
                 let vm = f.vm()
                 vm.loadIncidents()
                 try expect(vm.incidents.isEmpty, "没有记录文件时应为空,不是崩掉")
+            case "node_health_warn_is_listed":
+                // 2026-12-14 用户原话:「我们检测到什么有问题直接显示在列表里面,
+                // 不是显示 16 通过,用户都不知道哪里出了问题」。
+                // 当天 16 项全绿,备用出口连续超时,屏上只有「16/16 通过」。
+                try f.write("node-health.txt", """
+                节点巡检 12-14 09:25:40 组=🏠 固定IP·容灾 测=23 耗时=31s
+                出口  🏠 固定IP·经良心云=336ms(当前)
+                出口  🏠 固定IP·美国-阿什本=超时(备选)
+                池 🏠 固定IP·容灾=1/2 超时 · 连续超时: 🏠 固定IP·美国-阿什本
+                结论=warn 当前出口可用,但备用出口不可用,当前出口尚可
+
+                """)
+                let vm = f.vm()
+                vm.loadNotices(force: true)
+                try expect(vm.notices.count == 1, "只该有备用出口这一条,实际 \(vm.notices)")
+                let notice = vm.notices[0]
+                try expect(notice.title == "备用出口", "标题要说清是哪一类,实际 \(notice.title)")
+                // 节点名必须进清单:只说「备用出口不可用」,用户还是不知道修哪条。
+                try expect(notice.detail.contains("美国-阿什本"), "必须点名死掉的是哪一跳,实际 \(notice.detail)")
+                try expect(notice.stamp == "09:25", "带上巡检时刻,实际 \(notice.stamp)")
+                // 结论不许再说「全部通过」——环里仍是 16/16(那 16 项确实过了)。
+                let rows = auditKeys.map { CheckRow(name: $0, icon: "circle", canDisable: false, state: .ok) }
+                let summary = HealthSummary.evaluate(rows, found: vm.notices)
+                try expect(summary.level == .notice, "有发现时结论不能是 ok,实际 \(summary.level)")
+                try expect(!summary.headline.contains("全部通过"), "16 项之外有事时不能说全部通过,实际 \(summary.headline)")
+                try expect(summary.headline.contains("美国-阿什本"), "结论要点名是哪一条,实际 \(summary.headline)")
+                try expect(summary.headline.contains("不影响启动"), "备用出口坏掉不该拦启动,实际 \(summary.headline)")
+            case "node_health_ok_has_no_notice":
+                try f.write("node-health.txt", """
+                节点巡检 12-14 09:25:40 组=🏠 固定IP·容灾 测=23 耗时=31s
+                出口  🏠 固定IP·经良心云=336ms(当前)
+                出口  🏠 固定IP·美国-阿什本=301ms(备选)
+                结论=ok 当前出口与备用出口都可用
+
+                """)
+                let vm = f.vm()
+                vm.loadNotices(force: true)
+                try expect(vm.notices.isEmpty, "全绿的报告不该凭空造出一条发现,实际 \(vm.notices)")
+            case "stale_node_health_notice_ignored":
+                // 两小时前的「备用出口超时」写的是两小时前的事。摆成「现在」等于
+                // 把人往一个可能早就自愈的方向支 —— 保鲜期外直接不显示。
+                try f.write("node-health.txt", """
+                节点巡检 12-14 07:25:40 组=🏠 固定IP·容灾 测=23 耗时=31s
+                出口  🏠 固定IP·美国-阿什本=超时(备选)
+                结论=warn 当前出口可用,但备用出口不可用,当前出口尚可
+
+                """)
+                let vm = f.vm()
+                try FileManager.default.setAttributes(
+                    [.modificationDate: Date(timeIntervalSinceNow: -7200)],
+                    ofItemAtPath: vm.nodeHealthPath)
+                vm.loadNotices(force: true)
+                try expect(vm.notices.isEmpty, "过期的巡检报告不该当成现在的状态,实际 \(vm.notices)")
+            case "probe_fuse_is_listed":
+                // 熔断只写进 incidents.log 的话,界面得靠「最近拦截」那一行才看得到,
+                // 而且只有一条。持续断连必须显成一个数字(×N),否则「刚好一次」和
+                // 「一直在断」在屏上长得一样。
+                let clock = DateFormatter()
+                clock.locale = Locale(identifier: "en_US_POSIX")
+                clock.dateFormat = "yyyy-MM-dd HH:mm:ss"
+                try f.write("incidents.log",
+                            "\(clock.string(from: Date().addingTimeInterval(-120)))\t代理断开\t出口探测确认失败 1 轮:系统代理腿两次失败\n"
+                            + "\(clock.string(from: Date().addingTimeInterval(-60)))\t代理断开\t出口探测确认失败 1 轮:系统代理那条腿两次都断\n")
+                let vm = f.vm()
+                vm.loadNotices(force: true)
+                try expect(vm.notices.count == 1, "两条熔断合成一条,实际 \(vm.notices)")
+                let notice = vm.notices[0]
+                try expect(notice.title == "出口探测", "标题应是出口探测,实际 \(notice.title)")
+                try expect(notice.level == .fail, "熔断是已经动过手的事实,不是预警")
+                try expect(notice.detail.contains("两次都断"), "原因要带最近那条的原文,实际 \(notice.detail)")
+                try expect(notice.stamp.contains("×2"), "同一次持续断连要显成次数,实际 \(notice.stamp)")
             case "update_rollback_legacy_notice":
                 try f.write("update-rollback.txt", "2026-11-28 10:00:00|代理内核退化为 fail\n")
                 let vm = f.vm()

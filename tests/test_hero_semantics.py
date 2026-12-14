@@ -112,6 +112,44 @@ class HeroSemanticsTests(unittest.TestCase):
         self.assertNotIn('"\\(score) 分"', self.code,
                          "不许渲染成「49 分」——那会被读成整机得分")
 
+    def test_notices_are_named_before_the_all_clear_line(self):
+        """16 项之外有发现时，「全部通过」那一句必须走不到。
+
+        2026-12-14 用户原话：「我们检测到什么有问题直接显示在列表里面，不是显示
+        16 通过，用户都不知道哪里出了问题」。当天的真实状态是 16 项全绿、备用出口
+        连续超时、出口探测四次熔断 —— 屏幕上只有「16/16 项通过」。
+
+        「16 项都过了」和「别的还有问题」可以同时成立，所以结论必须能同时说这两件事；
+        顺序就是保证：发现项那一支要在最后那条「全部通过」之前返回。
+        """
+        self.assertIn("found: [CheckNotice] = []", self.code,
+                      "evaluate 必须能接收 16 项以外的发现")
+        notice_branch = self.code.index("if let first = found.first {")
+        all_clear = self.code.index('headline: "全部通过 · Claude 可以正常启动"')
+        self.assertLess(notice_branch, all_clear,
+                        "发现项分支必须在「全部通过」之前，否则有发现也会读到全部通过")
+
+    def test_notices_reach_the_hero_card_not_a_sheet(self):
+        """发现清单要渲染在主视觉那张卡里，不许只在 sheet / 历史面板里出现。
+
+        「点开才看得见」等于没显示：读到「16/16 项通过」的人不会再去点。
+        """
+        hero = block(self.code, "private var heroCard: some View {",
+                     "private var healthSummary: HealthSummary {")
+        self.assertIn("noticeList", hero, "hero 卡里要有发现清单")
+        self.assertIn("vm.notices", hero, "清单的数据来源必须是 vm.notices")
+
+    def test_notice_rows_name_the_thing_and_the_time(self):
+        """每一行必须同时有「哪一条」「坏成什么样」「什么时候」。
+
+        少任何一件，用户就得自己去翻 node-health.txt / incidents.log ——
+        那一步正是 2026-12-14 他被卡住的地方。
+        """
+        body = block(self.code, "private var noticeList: some View {",
+                     "private var problemCount: Int {")
+        for token in ("notice.title", "notice.detail", "notice.stamp"):
+            self.assertIn(token, body, f"发现清单每行要带 {token}")
+
 
 if __name__ == "__main__":
     unittest.main()

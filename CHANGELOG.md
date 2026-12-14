@@ -4,6 +4,63 @@
 每条都注明**触发条件 / 影响组件 / 根因**，方便日后判断「这条改动到底动了什么」。
 更细的工程依据（代码位置、实测命令、负例对照）在 [AGENTS.md](AGENTS.md)。
 
+## v1.8.30-dev（2026-12-14）
+
+### 新增
+
+- **出口探测失败时保留 curl 的退出码（28=超时 / 7=连不上本地端口 / 35=TLS …）**
+  影响组件：`core/claude-switch.sh`（`watch_probe_ip` 改为先接住 curl 输出再解析并
+  `return $rc`；新增 `watch_curl_why` / `watch_curl_note`；`watch_cycle` 把两次探测的
+  退出码带进 `WATCH_MISS_REASON` 与 `watch.log`），`tests/test_watch_probe.py`（+2）。
+  触发条件：用户问「**刚刚我们的网络持续的出现断连的情况，你看看怎么回事**」，而我
+  只能回答到「系统代理腿两次失败」—— 因为原来写的是 `curl … | sed … | head …`，
+  管道状态是 `head` 的，curl 到底是超时、连不上、还是 TLS 失败全被丢掉。
+  行为：熔断文案与 `watch.log` 变成
+  `系统代理腿两次失败 · curl:28/28(超时),内核通道也不可达`；
+  `incidents.log` 的原文也随之带上，于是首屏「发现的问题」里那一行直接写清原因。
+  负例：`test_probe_leg_hands_back_curl_exit`（解析前不许直接用管道接 curl、
+  必须 `return "$rc"`、熔断原因必须引用 `watch_curl_note`）、
+  `test_curl_note_names_the_failure`（28→「超时」、7→「连不上本地代理端口」、
+  两次都成功时不占字数）。
+
+### 修复
+
+- **16 项以外的问题现在会直接列在主视觉里，不再只剩一句「16/16 项通过」**
+  影响组件：`app/main.swift`（新增 `CheckNotice`、`VM.loadNotices` / `parseNodeHealthNotices` /
+  `probeNotices`、`HealthSummary.evaluate(_:found:)`、首屏 `noticeList`），
+  `tests/MenuBarModelTests.swift`（4 个场景）、`tests/test_hero_semantics.py`（3 条静态断言）。
+  触发条件：用户原话「**我们检测到什么有问题直接显示在列表里面，不是显示 16 通过，用户都不知道
+  哪里出了问题**」。他当时是自己在界面点「重新检查」才发现的 —— 而屏上写着「全部通过」。
+  根因（三条，全部是「信息在，但没上屏」）：
+  1. **巡检结论不进 App**。`checkdetail --json` 只把 `名=状态:明细` 这些行转发给界面
+     （`case "$line" in *=*)`，且名字带空格的不转），`INFO:节点巡检 …` 那行根本不转发；
+     报告 JSON 里也没有它的位置（16 项契约）。于是「🏠 固定IP·美国-阿什本=超时(备选)」
+     只存在于 `~/.claude-switcher/node-health.txt`，用户永远看不到。
+  2. **熔断记录只有一行**。`incidents.log` 里 09:22 / 09:28 / 09:32 / 09:43 四条 `代理断开`，
+     界面上只挂「最近拦截」一条小字，还是灰的。
+  3. **结论只看那 16 行**。`HealthSummary.evaluate` 的输入只有 `rows`，全绿就返回
+     「全部通过 · Claude 可以正常启动」——**16 项以外发生什么都影响不了这句话**。
+  行为：
+  - 新增 `CheckNotice`（title / detail / level / stamp），由两个**只读**来源合成：
+    `node-health.txt`（逐条 `出口 …=超时(备选)`，点名是哪一跳）与 `incidents.log`
+    （保鲜期内的 `代理断开`，合并成一条并带 `×N` 次数，一眼看出是「持续在断」而不是「刚好一次」）。
+    **不新增任何网络探测** —— 这段存在的场合就是网络在抖。
+  - 保鲜期 `noticeWindow = 45 分钟`（巡检 15 分钟一轮，连丢三轮即过期）。两小时前的
+    「备用出口超时」不许摆成「现在」。
+  - 首屏 `heroCard` 里、结论行正下方渲染清单（最多 3 条，每行：哪一条 / 坏成什么样 / 几点）。
+    有发现时 `HealthSummary` 返回 `.notice`，结论改成
+    「备用出口：🏠 固定IP·美国-阿什本 超时，不影响启动」，**不再出现「全部通过」**；
+    环里仍是 `16/16`（那 16 项确实过了）—— 环只数 16 项，颜色跟着结论走。
+  - 刷新时机：检查落定、看门狗心跳（按文件 mtime 去重，没变只有两次 stat）、以及收到
+    `STOP:` 熔断时立刻重读。
+  负例：`node_health_ok_has_no_notice`（全绿报告不许凭空造发现）、
+  `stale_node_health_notice_ignored`（2 小时前的报告不显示）、
+  `node_health_warn_is_listed`（结论不许含「全部通过」、必须点名节点）、
+  `probe_fuse_is_listed`（两条熔断合成一条且带 `×2`）；
+  `test_notices_are_named_before_the_all_clear_line` 断言发现项分支在
+  「全部通过」之前返回，`test_notices_reach_the_hero_card_not_a_sheet` 断言它渲染在
+  hero 卡里而不是 sheet 里。
+
 ## v1.8.29-dev（2026-12-14）
 
 ### 修复

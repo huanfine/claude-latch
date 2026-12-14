@@ -299,6 +299,19 @@ App 检查入口已改为 `checkdetail --json`：JSON 成功时按 `reportRowMap
    - 只读：不许 PUT `/proxies`、不许 `node_select`。
    - 内核通道的结论**只写进原因，不改变判定**（见 3.1）：它可达也照样熔断。
    - 内核通道不可用（别的客户端、内核没起）时直接判这条腿失效，不许自己再造一条 curl 腿。
+   - **探测必须带回 curl 的退出码**。`watch_probe_ip` 先接住输出再解析并 `return "$rc"`，
+     `watch_cycle` 用它拼出 `curl:28/28(超时)` 这类注解（`watch_curl_note`）。原来
+     `curl | sed | head` 的管道状态是 `head` 的，退出码被吞掉 —— 2026-12-14 用户问
+     「网络持续断连怎么回事」时，日志里只有「两次失败」，没有任何可查的证据。
+     28=超时、7=连不上本地代理端口、6=解析失败、35=TLS 握手失败、56=连接被重置。
+3.3 **「16 项以外」的发现必须进首屏，不许只剩一句「16/16 项通过」**（2026-12-14 用户原话：「**我们检测到什么有问题直接显示在列表里面，不是显示 16 通过，用户都不知道哪里出了问题**」）。那天 16 项全绿，`node-health.txt` 里写着「🏠 固定IP·美国-阿什本=超时(备选)」，`incidents.log` 里 25 分钟四条 `代理断开`，而首屏只有「16/16 项通过」。三条根因都在「信息在，但没上屏」：
+
+   - `checkdetail --json` 只把 `名=状态:明细` 转给界面（`*=*` 且名字不含空格），`INFO:节点巡检 …` **根本不转发**；报告 JSON 里也没有它的位置（16 项契约不能改）。所以巡检结论要由界面**直接读** `~/.claude-switcher/node-health.txt`。
+   - 熔断只有「最近拦截」一行灰字。要合并成一条并带 `×N`：一次抖动和「一直在断」在屏上必须长得不一样。
+   - `HealthSummary.evaluate` 只看 `rows`，全绿就返回「全部通过」——**16 项以外发生什么都影响不了这句话**。现在签名是 `evaluate(_ rows:found: [CheckNotice])`，有 `found` 时返回 `.notice` 并在结论里点名第一条；环里仍是 `16/16`（那 16 项确实过了），颜色跟结论走。
+
+   实现约束：清单渲染在 `heroCard` 里、结论行正下方（放 sheet / 历史面板 = 没显示）；每行必须同时有「哪一条 / 坏成什么样 / 几点」；**不新增任何网络探测**（这段存在的场合就是网络在抖）；`noticeWindow = 45 分钟` 之外的巡检报告不许摆成「现在」。改这段前先看 `tests/test_hero_semantics.py` 的三条静态断言和 `MenuBarModelTests` 的 `node_health_*` / `probe_fuse_is_listed` 四个场景。
+
 4. **停 Claude 必须落到 `pkill`**。`osascript quit` 对 Tauri/Electron 应用经常无响应，等 3 秒仍在就直接 `pkill`，同时清掉 `claude-code/cli.js` 与 `@anthropic-ai/claude-code` 两类 CLI 进程。少清一类，就会留下一个还在发请求的进程。
 5. **`TERM`/`INT` 的 trap 里必须 `exit`**。bash 的 trap 执行完会回到被中断的地方继续跑，只删 pidfile 不 `exit` 的话，App 的 `terminate()` 压根停不下巡检——实测就是这样每重启一次 App 就多一个孤儿守护，各自拿一份基线判出口。`EXIT` 分支只做清理，不要 `exit`（会递归）。
 6. **定位巡检只认 pidfile，不用 `pkill -f "claude-switch.sh watch"`**。`-f` 匹配整条命令行，任何命令行里含这串字的进程都会被误杀——包括用户自己的 `grep`、`tail`，以及诊断命令本身。实测踩到过，表现为「正在跑的 shell 突然收到 SIGTERM」。App 侧读 pidfile 后还要用 `ps -p <pid> -o command=` 确认一次，避免 pid 复用误杀无关进程。

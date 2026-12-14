@@ -45,14 +45,14 @@ class WatchCycleTests(unittest.TestCase):
         这里只保证 watch 的撤停语义没被双通道改掉。
         """
         code = 'set -u\nWATCH_K4=""; WATCH_K6=""; WATCH_STOP=""\n'
-        code += 'WATCH_PROBE_TIMEOUT=10; WATCH_EXIT_TIMEOUT_MS=6000\n'
+        code += "WATCH_PROBE_TIMEOUT=10; WATCH_PROBE_RETRY_TIMEOUT=6; WATCH_CONFIRM_GAP=0; WATCH_EXIT_TIMEOUT_MS=6000; WATCH_EXIT_RETRY_MS=3000\n"
         code += 'watch_log() { :; }\n'
         code += 'curl() { [ -n "$NEXT_IP" ] && printf "ip=%s\\nloc=US\\n" "$NEXT_IP"; }\n'
         code += ('watch_exit_alive() {\n'
                  '    [ -n "' + kernel + '" ] || return 1\n'
                  '    echo "' + kernel + '"\n'
                  '}\n')
-        code += helper("ip_key") + "\n" + helper("ip_show") + "\n" + helper("watch_cycle") + "\n"
+        code += helper("watch_probe_ip") + "\n" + helper("ip_key") + "\n" + helper("ip_show") + "\n" + helper("watch_cycle") + "\n"
         for ip in ips:
             code += 'NEXT_IP=%s; watch_cycle; echo "rc=$? stop=$WATCH_STOP"\n' % ("''" if not ip else ip)
         run = subprocess.run(["/bin/bash", "-c", code], text=True,
@@ -92,7 +92,7 @@ class WatchCycleTests(unittest.TestCase):
         self.assertIn("IPv6", result[1][1])
 
     def test_probe_failure_does_not_stop_immediately(self):
-        """一次网络抖动不能当断网 —— 返回 2 交给调用方累计,连续三次才停。"""
+        """一次网络抖动不能当断网:复检+内核确认都空才返回 2,由调用方立刻熔断。"""
         result = self.run_cycles(["203.0.113.7", "", "203.0.113.7"])
         self.assertEqual([rc for rc, _ in result], [0, 2, 0])
         self.assertEqual(result[1][1], "")

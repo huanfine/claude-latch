@@ -104,6 +104,34 @@ class WatchProbeContractTests(unittest.TestCase):
         for verb in ("PUT", "-X POST", "node_select", "node_select("):
             self.assertNotIn(verb, body)
 
+    def test_probe_leg_hands_back_curl_exit(self):
+        """`watch_probe_ip` 必须把 curl 的退出码带出来。
+
+        原来写的是 `curl | sed | head`:管道状态是 head 的,curl 是超时(28)、
+        连不上本地端口(7)还是 TLS 失败(35)全丢。2026-12-14 那几次熔断在日志里
+        只剩「系统代理腿两次失败」,用户问「怎么回事」时没有证据可查。
+        """
+        probe = code_lines(function_body("watch_probe_ip"))
+        self.assertNotIn("| sed", probe.split("body=")[0],
+                         "curl 必须先把输出接住再解析,否则退出码被管道吞掉")
+        self.assertIn('return "$rc"', probe, "要把 curl 的退出码返回给调用方")
+        cycle = code_lines(function_body("watch_cycle"))
+        self.assertIn("watch_curl_note", cycle,
+                      "熔断原因要带上 curl 退出码,不能只写「两次失败」")
+
+    def test_curl_note_names_the_failure(self):
+        """退出码要翻成人话:28=超时、7=连不上本地端口。"""
+        script = (extract("watch_curl_why") + "\n" + extract("watch_curl_note") + "\n"
+                  + 'watch_curl_note 28 28; echo\n'
+                  + 'watch_curl_note 7 28; echo\n'
+                  + 'watch_curl_note 0 0; echo "[end]"\n')
+        out = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
+        self.assertIn("curl:28/28(超时)", out.stdout)
+        self.assertIn("curl:7/28(连不上本地代理端口/超时)", out.stdout)
+        # 两次都成功时不占字数:这条注解只解释失败。
+        self.assertIn("[end]", out.stdout)
+        self.assertNotIn("(通过但无 ip)/", out.stdout)
+
 
 class WatchCycleBehaviourTests(unittest.TestCase):
     """真跑 watch_cycle,把 curl 与内核通道换成桩。

@@ -230,7 +230,12 @@ struct HealthSummary {
     ///
     /// 任何失败项都是「Claude 能不能启动」的开关。可关闭项在默认配置下仍会阻断,
     /// 只有核心按用户设置把 fail 降成 warn 后才走四维加权。
-    static func evaluate(_ rows: [CheckRow]) -> HealthSummary {
+    ///
+    /// `found` 是**那 16 项以外**的发现（备用出口超时、出口探测熔断）。它们不拦启动
+    /// —— 拦启动的判据是 16 项，不为 16 项以外的事翻案 —— 但一旦有，结论就不能再说
+    /// 「全部通过」。2026-12-14：16 项全绿、备用出口连续超时、探测四次熔断，屏上却
+    /// 只有「16/16 项通过」，用户原话「用户都不知道哪里出了问题」。
+    static func evaluate(_ rows: [CheckRow], found: [CheckNotice] = []) -> HealthSummary {
         let hard = rows.filter { !$0.canDisable }
         let soft = rows.filter { $0.canDisable }
         let bad = rows.filter { $0.state == .fail || $0.state == .config }
@@ -248,8 +253,15 @@ struct HealthSummary {
         // 于是「出口是转租机房、纯净度 49」和「时区格式不对」等价 —— 88 分就是这么来的。
         let noticeScore = max(0, 100 - deductions(rows).total)
 
-        let notices = hardWarn + softWarn
-        if notices > 0 {
+        // 「16 项里还有提示」和「16 项外面有发现」是两件事，各说各的；
+        // 同一屏两句都成立时先报 16 项里那一条（它是加权算过的、最重的），
+        // 再用半句把外面的发现带出来 —— 否则要么丢一条、要么两件事挤成一句。
+        let extra = found.isEmpty ? "" : (found.count > 1
+            ? " · 另 \(found.count) 项发现"
+            : " · 另 1 项发现")
+
+        let warnRows = hardWarn + softWarn
+        if warnRows > 0 {
             // 结论要点名最重的那一项,而不是笼统地报「3 项建议处理」。
             // 实测:出口是转租机房、纯净度 49 分,而同一屏另外两个警告只是
             // 「IP 变了 4 次」和「疑似机房」;只报项数会把这些压成同一句话,
@@ -265,15 +277,23 @@ struct HealthSummary {
                 // 裸写「49 分」会被读成「这台机器 49 分」，而同一屏的环里
                 // 已经没有分数了，两个「分」不是一回事。
                 if let score = shortScore(worst.detail) { title += " \(score)/100" }
-                let tail = notices > 1 ? " · 另有 \(notices - 1) 项提示" : ""
+                let tail = warnRows > 1 ? " · 另有 \(warnRows - 1) 项提示" : ""
                 // 「不影响启动」而不是「不影响使用」:不拦启动是事实,
                 // 但「机房出口对账号没影响」不是我们能替他打的包票。
                 return HealthSummary(score: noticeScore, level: .notice, badge: "可以启动",
-                                     headline: "\(title)\(tail)，不影响启动")
+                                     headline: "\(title)\(tail)\(extra)，不影响启动")
             }
-            // 到不了这里:notices > 0 保证 pool 非空。留着只为不崩。
+            // 到不了这里:warnRows > 0 保证 pool 非空。留着只为不崩。
             return HealthSummary(score: noticeScore, level: .notice, badge: "可以启动",
-                                 headline: "\(notices) 项提示，不影响启动")
+                                 headline: "\(warnRows) 项提示\(extra)，不影响启动")
+        }
+
+        // 16 项全绿，但 16 项以外有发现。这一格就是 2026-12-14 缺的那一格：
+        // 环里还是 16/16（那 16 项确实过了），可结论不许只说「全部通过」。
+        if let first = found.first {
+            let tail = found.count > 1 ? " · 另有 \(found.count - 1) 项" : ""
+            return HealthSummary(score: noticeScore, level: .notice, badge: "可以启动",
+                                 headline: "\(first.title)：\(first.detail)\(tail)，不影响启动")
         }
 
         return HealthSummary(score: 100, level: .ok, badge: "正常",
@@ -385,6 +405,32 @@ struct Incident: Identifiable {
     let time: String
     let kind: String
     let reason: String
+}
+
+/// 一条「不占 16 项、但必须让人看见」的发现。
+///
+/// 2026-12-14 用户原话：「我们检测到什么有问题直接显示在列表里面，不是显示 16 通过，
+/// 用户都不知道哪里出了问题」。当天的真实状态是：16 项全绿，而节点巡检连着报
+/// 「🏠 固定IP·美国-阿什本=超时(备选)」、出口探测在 09:20–09:32 之间四次判失败并停掉
+/// 客户端 —— 这些事实一个都不在那 16 项里，界面上也就一个字都没有。
+///
+/// 所以「16/16 项通过」只回答那 16 项。别的发现必须有地方列出来，而且要说清
+/// **是哪一条、什么时候**：只说「有问题」等于让用户自己去翻日志。
+struct CheckNotice: Identifiable, Equatable {
+    /// 两档就够。`warn` = 现在还能用，但备用/旁路已经坏了；`fail` = 这条已经
+    /// 真的动过手（熔断、探测判死），不是预警。
+    enum Level: Equatable { case warn, fail }
+
+    /// 去重键。同一来源的同一件事，重新检查后不能换一个 id ——
+    /// SwiftUI 按 id 复用视图，id 变了整行会闪一下。
+    let id: String
+    /// 这一条说的是什么，尽量短：「备用出口」「出口探测」。
+    let title: String
+    /// 具体是哪一条、坏成什么样。用户要拿去修的就是这一句。
+    let detail: String
+    let level: Level
+    /// 右对齐的时刻（「09:25」「×4」这类）。拿不到来源时间就留空，不编一个。
+    var stamp: String = ""
 }
 
 /// 一次生态探测的采样。脚本每次 `check` 往 rtt.log 追加一行,
@@ -592,6 +638,20 @@ final class VM: ObservableObject {
     @Published private(set) var stopReason = ""
     /// 拦截历史,最新的在前。脚本写 incidents.log,这里只读。
     @Published private(set) var incidents: [Incident] = []
+    /// 检测到的问题清单,喂首屏那一段「发现的问题」。
+    ///
+    /// 它**不是** 16 项的一部分:节点巡检的备用出口超时、出口探测的熔断都不占那 16 格,
+    /// 以前只写进 node-health.txt / incidents.log,界面上看不见。2026-12-14 用户原话:
+    /// 「检测到什么有问题直接显示在列表里面…用户都不知道哪里出了问题」。
+    /// 所以这里刻意是一个**并列的清单**,不去改那 16 项的口径(改契约会让
+    /// JSON schema、进度环、既有断言一起崩)。
+    @Published private(set) var notices: [CheckNotice] = []
+    /// 上一次读发现项时两个来源文件的修改时间。心跳每轮都会来看一眼，
+    /// 没变化就连文件都不读 —— 每 10 秒读一遍 incidents.log 是白烧 I/O。
+    private var noticesHealthStamp: Date?
+    private var noticesLogStamp: Date?
+    /// incidents.log 上一次被读进内存时的修改时间，由 loadIncidents 自己记。
+    private var incidentsLoadedStamp: Date?
     /// 单项修复回执:检查项名 → 修复中/已修复/修不了。修复结束后保留一小会儿,
     /// 让用户看清哪项修好了、哪项得自己动手。
     @Published private(set) var fixStates: [String: FixState] = [:]
@@ -633,6 +693,11 @@ final class VM: ObservableObject {
     var updateRollbackPath = NSHomeDirectory() + "/.claude-switcher/update-rollback.txt"
     /// 生态探测的采样流水。脚本写,界面读;文件不存在就当作「还没有采样」。
     var rttPath = NSHomeDirectory() + "/.claude-switcher/rtt.log"
+    /// 节点巡检结论。`node-health` 每 15 分钟整份重写,里面才有「哪一条出口超时」——
+    /// 检查输出里那行 `INFO:节点巡检 …` 只有一句结论,没有节点名,而且 JSON 路径下
+    /// 根本不会转发给界面(见 core 里 `checkdetail --json` 的转发规则)。
+    var nodeHealthPath = NSHomeDirectory() + "/.claude-switcher/node-health.txt"
+
     /// 最近 7 天的探测采样,按时间升序。窗口只取自己需要的区间。
     @Published private(set) var rttSamples: [RTTSample] = []
 
@@ -921,6 +986,7 @@ final class VM: ObservableObject {
     /// 读拦截历史。TAB 分隔三列:时间 / 类型 / 原因 —— 和脚本那边一一对应,
     /// 少一列就整条丢掉,宁可少显示也不显示半条错的。
     func loadIncidents() {
+        incidentsLoadedStamp = Self.modifiedAt(incidentsPath)
         guard let text = try? String(contentsOfFile: incidentsPath, encoding: .utf8) else {
             incidents = []
             return
@@ -932,6 +998,129 @@ final class VM: ObservableObject {
         }
         incidents = parsed.reversed()
     }
+
+    // MARK: 发现的问题（不占 16 项，但必须能看见）
+
+    /// 巡检结论与熔断记录的**保鲜期**。
+    ///
+    /// node-health 每 15 分钟一轮，45 分钟 = 连丢三轮才算过期。超过就不再摆出来：
+    /// 一份两小时前的「备用出口超时」写的是两小时前的事，把它挂成「现在」，
+    /// 等于把人往一个可能早就自愈的方向上支。
+    static let noticeWindow: TimeInterval = 45 * 60
+
+    /// 首屏最多摆几条。再多就把 hero 卡撑成一页报告 ——
+    /// 这一段只负责「让你知道出事了、是哪一条」，全量记录在「全部记录」里。
+    static let noticeLimit = 3
+
+    /// 读两个来源，合成首屏那份清单。
+    ///
+    /// 刻意只读**文件**、不另发探测：这段存在的场合就是「16 项都绿可是网络在抖」，
+    /// 那时候再打一轮网络只会雪上加霜。文件是巡检自己写的，它测过什么就写什么。
+    func loadNotices(force: Bool = false) {
+        let healthAt = Self.modifiedAt(nodeHealthPath)
+        let logAt = Self.modifiedAt(incidentsPath)
+        if !force && healthAt == noticesHealthStamp && logAt == noticesLogStamp { return }
+        noticesHealthStamp = healthAt
+        noticesLogStamp = logAt
+        // 拦截记录变了就先重读，否则下面拿到的是上一次的 incidents。
+        if let logAt, logAt != incidentsLoadedStamp { loadIncidents() }
+
+        var found: [CheckNotice] = []
+        if let healthAt, Date().timeIntervalSince(healthAt) <= Self.noticeWindow,
+           let raw = Self.readSmallText(nodeHealthPath) {
+            found += Self.parseNodeHealthNotices(raw)
+        }
+        found += probeNotices()
+        notices = Array(found.prefix(Self.noticeLimit))
+    }
+
+    /// `node-health.txt` → 发现项。只解读报告，**不重测**。
+    ///
+    /// 文件每轮巡检整份重写，长这样：
+    ///     节点巡检 12-14 09:25:40 组=🏠 固定IP·容灾 测=23 耗时=31s
+    ///     出口  🏠 固定IP·经良心云=336ms(当前)
+    ///     出口  🏠 固定IP·美国-阿什本=超时(备选)
+    ///     池 🏠 固定IP·容灾=1/2 超时 · 连续超时: 🏠 固定IP·美国-阿什本
+    ///     结论=warn 当前出口可用,但备用出口不可用,当前出口尚可
+    ///
+    /// 逐条 `出口` 行才是要点名的那一句：只读结论的话，用户知道「备用出口不可用」，
+    /// 却不知道是哪一条 —— 而他要修的正是那条名字。
+    static func parseNodeHealthNotices(_ raw: String) -> [CheckNotice] {
+        var stamp = ""
+        var verdict = ""
+        var exits: [CheckNotice] = []
+        for line in raw.split(separator: "\n") {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if text.hasPrefix("节点巡检 ") {
+                // 第二个字段是「12-14」，第三个是「09:25:40」—— 只留时分。
+                let tokens = text.split(separator: " ").map(String.init)
+                if tokens.count > 2 { stamp = String(tokens[2].prefix(5)) }
+                continue
+            }
+            if text.hasPrefix("结论=") {
+                verdict = String(text.dropFirst("结论=".count))
+                continue
+            }
+            guard text.hasPrefix("出口 ") else { continue }
+            let body = text.dropFirst("出口 ".count)
+            guard let eq = body.lastIndex(of: "=") else { continue }
+            let group = body[body.startIndex..<eq].trimmingCharacters(in: .whitespaces)
+            let value = body[body.index(after: eq)...].trimmingCharacters(in: .whitespaces)
+            // 「超时 / 失败 / 不可达」才算一条发现；`336ms(当前)` 是好的，不摆。
+            guard value.contains("超时") || value.contains("失败") || value.contains("不可达") else { continue }
+            let role = value.contains("(当前)") ? "当前出口"
+                : (value.contains("(备选)") ? "备用出口" : "出口")
+            let clean = value
+                .replacingOccurrences(of: "(当前)", with: "")
+                .replacingOccurrences(of: "(备选)", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            exits.append(CheckNotice(id: "node-health:" + group, title: role,
+                                     detail: "\(group) \(clean)", level: .warn, stamp: stamp))
+        }
+        guard exits.isEmpty else { return exits }
+        // 只有结论、没有逐条记录的旧报告（或只有池那一行）也得说一句，
+        // 但要说清是「整份报告」的结论，不能假装点名了某一跳。
+        let tag = verdict.split(separator: " ").first.map(String.init) ?? ""
+        guard tag == "warn" || tag == "fail" else { return [] }
+        return [CheckNotice(id: "node-health:verdict", title: "节点巡检", detail: verdict,
+                            level: tag == "fail" ? .fail : .warn, stamp: stamp)]
+    }
+
+    /// 熔断记录 → 发现项。只取保鲜期内的那几条：一周前的一次抖动不该永远顶在首屏。
+    private func probeNotices() -> [CheckNotice] {
+        let now = Date()
+        let recent = incidents.filter { item in
+            guard item.kind.contains("代理断开") || item.reason.contains("出口探测") else { return false }
+            guard let at = Self.parseReportTime(item.time) else { return false }
+            return now.timeIntervalSince(at) <= Self.noticeWindow
+        }
+        guard let latest = recent.first, let at = Self.parseReportTime(latest.time) else { return [] }
+        // 「×4」比列四条有用：它一眼说明这是**持续**在断，不是刚好撞上一次。
+        let stamp = recent.count > 1 ? "\(Self.clock(at)) ×\(recent.count)" : Self.clock(at)
+        return [CheckNotice(id: "probe:fuse", title: "出口探测", detail: latest.reason,
+                            level: .fail, stamp: stamp)]
+    }
+
+    static func modifiedAt(_ path: String) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+    }
+
+    /// 有上限地读一个小文本文件。巡检报告是几百字节，但读盘这条路不该假设它一定小。
+    static func readSmallText(_ path: String, limit: Int = 64 * 1024) -> String? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              attrs[.type] as? FileAttributeType == .typeRegular,
+              ((attrs[.size] as? NSNumber)?.intValue ?? Int.max) <= limit else { return nil }
+        return try? String(contentsOfFile: path, encoding: .utf8)
+    }
+
+    private static let clockFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    static func clock(_ at: Date) -> String { clockFormat.string(from: at) }
 
     static func parseUpdateRollbackNotice(_ raw: String) -> String? {
         guard let line = raw.split(separator: "\n").last(where: {
@@ -1055,6 +1244,10 @@ final class VM: ObservableObject {
         // 而不是靠一个自己转的动画假装在守。
         if line.hasPrefix("BEAT:") {
             lastBeat = Date()
+            // 心跳同时也是一次「顺便看看有没有新发现」的机会：巡检每 15 分钟重写
+            // 一份报告，界面不该等下一次手动检查才知道备用出口死了。按文件时间戳
+            // 去重，没变就只是一次 stat。
+            loadNotices()
             return
         }
         // 脚本在停 Claude 的那一步会报三条事实：熔断时在不在跑、处理完还在不在。
@@ -1094,6 +1287,7 @@ final class VM: ObservableObject {
         // 脚本刚写完这条记录,立刻读回来 —— 界面上的「异常记录」要和日志同步,
         // 不能等下次重新检查才出现。
         loadIncidents()
+        loadNotices(force: true)
         // 界面横幅只在窗口开着时有用,而这是「已经在用」的时候出的问题 ——
         // 用户多半没开窗口。必须推一条系统通知,否则等于没提醒。
         notify(title: interceptionShortTitle, body: reason)
@@ -1680,6 +1874,9 @@ final class VM: ObservableObject {
         // 先记下「这是不是首轮落定」:下一行就会把 hasSettledOnce 置真,
         // 启动竞态判定要的是查之前的状态,不是收尾之后的状态。
         let firstSettled = !hasSettledOnce
+        // 16 项落定的同一刻把「别的发现」也刷新一遍：巡检报告和拦截记录都不在这
+        // 16 项里，不读就永远不会出现在屏上（2026-12-14 那次持续断连就是这么漏的）。
+        loadNotices(force: true)
         // 通过之后才开守护;不通过时把旧的撤掉,免得它拿旧结论继续放行。
         if passed { startWatch() } else { stopWatch() }
         lastCheckSummary = passed
@@ -3715,6 +3912,15 @@ struct ContentView: View {
                                 bottom: 20, trailing: Geo.group))
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            // 16 项以外发现的问题。必须和那句「16/16」在同一张卡里 ——
+            // 放到下面的清单卡或者 sheet 里，读到「全部通过」的人就不会再往下看；
+            // 2026-12-14 那天屏上正是这样，备用出口已经连续超时，界面一个字都没有。
+            if !vm.notices.isEmpty {
+                noticeList
+                    .padding(.horizontal, Geo.group)
+                    .padding(.bottom, 14)
+            }
+
             // 「已守护」是结论,这一条是凭据 —— 结论和「凭什么」挨着放,
             // 用户才不用猜这个绿字是哪儿来的。
             //
@@ -3767,7 +3973,7 @@ struct ContentView: View {
             return HealthSummary(score: 0, level: .notice, badge: "切换中",
                                  headline: "正在切换账号，随后会重新检查")
         case .ready, .done, .failed:
-            return HealthSummary.evaluate(vm.rows)
+            return HealthSummary.evaluate(vm.rows, found: vm.notices)
         }
     }
 
@@ -3861,7 +4067,10 @@ struct ContentView: View {
             }
         }
         .frame(width: Self.ringSize, height: Self.ringSize)
-        .accessibilityLabel("\(vm.rows.count) 项中 \(passedCount) 项通过，\(heroVerdict.text)")
+        // 环里只数 16 项，但读屏的人也该听到「16 项之外还有发现」——
+        // 否则一句「16 项中 16 项通过」就把后面的清单盖掉了。
+        .accessibilityLabel("\(vm.rows.count) 项中 \(passedCount) 项通过，\(heroVerdict.text)"
+                            + (vm.notices.isEmpty ? "" : "。另有 \(vm.notices.count) 项发现"))
     }
 
     /// 环径与描边。92 / 3 是「环是边框、数字是主体」的那一档；
@@ -3964,6 +4173,51 @@ struct ContentView: View {
 
     private var separatorDot: some View {
         Text("·").font(Type.microFont).foregroundColor(ClaudeTheme.faint)
+    }
+
+    /// 「发现的问题」清单：16 项以外、但已经出问题的事。
+    ///
+    /// 每行三件事：哪一条（title）、坏成什么样（detail）、什么时候（stamp）。
+    /// 少任何一件，用户都得自己去翻 node-health.txt / incidents.log —— 那一步
+    /// 正是 2026-12-14 他被卡住的地方（「用户都不知道哪里出了问题」）。
+    private var noticeList: some View {
+        VStack(spacing: 4) {
+            ForEach(vm.notices) { notice in
+                HStack(spacing: 7) {
+                    Image(systemName: notice.level == .fail
+                          ? "exclamationmark.triangle.fill" : "exclamationmark.circle.fill")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(notice.level == .fail ? ClaudeTheme.error : ClaudeTheme.warning)
+                    // 只有名称用「标签字重」：一行里两个加粗就等于没有加粗。
+                    Text(notice.title)
+                        .font(Type.microLabelFont)
+                        .foregroundColor(ClaudeTheme.ink)
+                        .lineLimit(1)
+                        .fixedSize()
+                    Text(notice.detail)
+                        .font(Type.microFont)
+                        .foregroundColor(ClaudeTheme.muted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 6)
+                    if !notice.stamp.isEmpty {
+                        Text(notice.stamp)
+                            .font(Type.microMono)
+                            .monospacedDigit()
+                            .foregroundColor(ClaudeTheme.faint)
+                            .fixedSize()
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: Geo.controlRadius, style: .continuous)
+                    .fill(ClaudeTheme.inset))
+                .help("\(notice.title)：\(notice.detail)")
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("发现的问题："
+                            + vm.notices.map { "\($0.title)，\($0.detail)" }.joined(separator: "；"))
     }
 
     private var problemCount: Int {

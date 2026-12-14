@@ -8759,22 +8759,59 @@ PYEOF
 
 # 系统代理那条腿:采一次出口 IP。超时由调用方给(首次宽、复检窄),
 # 缺省值一律带 :- 兜底 —— 这个函数也跑在 set -u 的测试沙盒和旧版 App 下。
+#
+# 必须把 curl 自己的退出码**带出去**。原来直接 `curl | sed | head`:管道状态是
+# head 的,curl 是超时(28)、连不上本地端口(7)、TLS 握手失败(35)还是被重置(56),
+# 全都丢了 —— 2026-12-14 那几次「系统代理腿两次失败」在日志里只剩一句空话,
+# 用户问「怎么回事」时我们没有证据可查。
 watch_probe_ip() {
-    local tmo="${1:-10}"
-    curl -s --max-time "$tmo" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null \
-        | sed -n 's/^ip=//p' | head -1
+    local tmo="${1:-10}" body rc
+    body=$(curl -s --max-time "$tmo" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+    rc=$?
+    printf '%s' "$body" | sed -n 's/^ip=//p' | head -1
+    return "$rc"
 }
 
+# curl 退出码 → 可读短语。只翻译常见的几个,其余原样带数字:
+# 编一个不认识的解释,比留数字更糟。
+watch_curl_why() {
+    case "${1:-0}" in
+        0) echo "通过但无 ip" ;;
+        6) echo "解析失败" ;;
+        7) echo "连不上本地代理端口" ;;
+        28) echo "超时" ;;
+        35) echo "TLS 握手失败" ;;
+        52) echo "空响应" ;;
+        56) echo "连接被重置" ;;
+        *) echo "curl_exit=${1:-0}" ;;
+    esac
+}
+
+# 两次探测的退出码 → 一句能进日志和熔断文案的注解。都成功就返回空(不占字数)。
+watch_curl_note() {
+    local a="${1:-0}" b="${2:-0}" why
+    if [ "$a" = "0" ] && [ "$b" = "0" ]; then
+        return 0
+    fi
+    why="$(watch_curl_why "$a")"
+    if [ "$a" != "$b" ]; then
+        why="$why/$(watch_curl_why "$b")"
+    fi
+    printf 'curl:%s/%s(%s)' "$a" "$b" "$why"
+}
+
+
+
 watch_cycle() {
-    local ip key kd
+    local ip key kd rc1=0 rc2=0 note=""
     WATCH_MISS_REASON=""
-    ip=$(watch_probe_ip "${WATCH_PROBE_TIMEOUT:-10}")
+    ip=$(watch_probe_ip "${WATCH_PROBE_TIMEOUT:-10}") || rc1=$?
     if [ -z "$ip" ]; then
         # 先快速复检一次再谈「断」。单次 curl 抖动(实测同一条腿 8/8 成功、
         # 单次 1.4~2.7s,但慢节点会顶到 6s 以上)不该花钱去问内核 ——
         # 复检只要 1~6 秒,而内核那条腿一确认就是 3~4.5 秒的建链开销。
         sleep "${WATCH_CONFIRM_GAP:-1}"
-        ip=$(watch_probe_ip "${WATCH_PROBE_RETRY_TIMEOUT:-6}")
+        ip=$(watch_probe_ip "${WATCH_PROBE_RETRY_TIMEOUT:-6}") || rc2=$?
     fi
     if [ -z "$ip" ]; then
         # 两次都空 = 断。**不再拿内核通道豁免** —— Claude 桌面版自己就是走系统代理的
@@ -8783,19 +8820,24 @@ watch_cycle() {
         # 「内核还通、系统代理配置挂了」和「节点/内核也死了」是两种事故,处理方式不同。
         # 2026-12-14 我在这一条上写了「内核可达→不计失败」,把真正的故障免掉了,
         # 用户当场断了一次会话还没收到告警 —— 这个豁免不许加回来。
+        #
+        # curl 的退出码跟着原因一起走:超时(28)和连不上本地端口(7)是两种事故,
+        # 而原来的日志只写「两次失败」,等于把唯一的证据扔了。
+        note="$(watch_curl_note "$rc1" "$rc2")"
+        [ -n "$note" ] && note=" · $note"
         if type watch_exit_alive >/dev/null 2>&1; then
             kd=$(watch_exit_alive "${WATCH_EXIT_TIMEOUT_MS:-6000}")
             [ -n "$kd" ] || kd=$(watch_exit_alive "${WATCH_EXIT_RETRY_MS:-3000}")
             if [ -n "$kd" ]; then
-                WATCH_MISS_REASON="系统代理那条腿两次都断,内核通道仍可达 ${kd}ms(代理配置/系统代理异常)"
-                watch_log "判定断:系统代理腿两次失败;内核通道可达(${kd}ms) —— 按严格口径仍计失败"
+                WATCH_MISS_REASON="系统代理那条腿两次都断${note},内核通道仍可达 ${kd}ms(代理配置/系统代理异常)"
+                watch_log "判定断:系统代理腿两次失败${note};内核通道可达(${kd}ms) —— 按严格口径仍计失败"
                 return 2
             fi
-            WATCH_MISS_REASON="系统代理腿两次失败,内核通道也不可达"
-            watch_log "判定断:系统代理腿两次失败,内核通道也不可达"
+            WATCH_MISS_REASON="系统代理腿两次失败${note},内核通道也不可达"
+            watch_log "判定断:系统代理腿两次失败${note},内核通道也不可达"
             return 2
         fi
-        WATCH_MISS_REASON="系统代理腿两次都断(内核接口不可用,无法进一步判断)"
+        WATCH_MISS_REASON="系统代理腿两次都断${note}(内核接口不可用,无法进一步判断)"
         return 2
     fi
     key=$(ip_key "$ip")

@@ -32,6 +32,10 @@ SCENARIOS = (
     "watch_stale_completion_cannot_restart_after_quit",
     # 拦截记录:界面要能把「上次为什么被停」翻出来
     "incidents_loaded", "incidents_malformed_ignored", "incidents_missing_file",
+    # 16 项以外的发现必须进屏:巡检点名的死节点、出口探测的熔断次数。
+    # 2026-12-14 用户原话「不是显示 16 通过,用户都不知道哪里出了问题」。
+    "node_health_warn_is_listed", "node_health_ok_has_no_notice",
+    "stale_node_health_notice_ignored", "probe_fuse_is_listed",
     "update_rollback_legacy_notice", "update_rollback_three_column_notice",
     "update_rollback_reason_is_bounded", "update_rollback_large_file_ignored",
     "update_rollback_missing_file_clears_notice",
