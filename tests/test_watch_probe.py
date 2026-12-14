@@ -63,7 +63,7 @@ class WatchProbeContractTests(unittest.TestCase):
     def test_probe_is_retried_before_any_tolerance(self):
         """误杀靠「快复检 + 双通道」压掉,不靠「多等几轮」。"""
         body = code_lines(function_body("watch_cycle"))
-        self.assertGreaterEqual(body.count("watch_probe_ip "), 2)
+        self.assertGreaterEqual(body.count("watch_probe_ip "), 3)
         self.assertIn("WATCH_CONFIRM_GAP", body)
 
     def test_kernel_is_diagnosis_not_exemption(self):
@@ -117,17 +117,17 @@ class WatchProbeContractTests(unittest.TestCase):
         self.assertIn('return "$rc"', probe, "要把 curl 的退出码返回给调用方")
         cycle = code_lines(function_body("watch_cycle"))
         self.assertIn("watch_curl_note", cycle,
-                      "熔断原因要带上 curl 退出码,不能只写「两次失败」")
+                      "熔断原因要带上 curl 退出码,不能只写「失败」")
 
     def test_curl_note_names_the_failure(self):
         """退出码要翻成人话:28=超时、7=连不上本地端口。"""
         script = (extract("watch_curl_why") + "\n" + extract("watch_curl_note") + "\n"
-                  + 'watch_curl_note 28 28; echo\n'
-                  + 'watch_curl_note 7 28; echo\n'
-                  + 'watch_curl_note 0 0; echo "[end]"\n')
+                  + 'watch_curl_note 28 28 28; echo\n'
+                  + 'watch_curl_note 7 28 28; echo\n'
+                  + 'watch_curl_note 0 0 0; echo "[end]"\n')
         out = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
-        self.assertIn("curl:28/28(超时)", out.stdout)
-        self.assertIn("curl:7/28(连不上本地代理端口/超时)", out.stdout)
+        self.assertIn("curl:28/28/28(超时)", out.stdout)
+        self.assertIn("curl:7/28/28(连不上本地代理端口/超时)", out.stdout)
         # 两次都成功时不占字数:这条注解只解释失败。
         self.assertIn("[end]", out.stdout)
         self.assertNotIn("(通过但无 ip)/", out.stdout)
@@ -152,7 +152,7 @@ class WatchCycleBehaviourTests(unittest.TestCase):
             'PROXY_MODE=clash-verge\n'
             'DEFAULT_PROBE_URL="https://www.gstatic.com/generate_204"\n'
             'WATCH_PROBE_TIMEOUT=10; WATCH_PROBE_RETRY_TIMEOUT=6\n'
-            'WATCH_CONFIRM_GAP=0; WATCH_EXIT_TIMEOUT_MS=6000; WATCH_EXIT_RETRY_MS=3000\n'
+            'WATCH_CONFIRM_GAP=0; WATCH_CONFIRM_GAP2=0; WATCH_EXIT_TIMEOUT_MS=6000; WATCH_EXIT_RETRY_MS=3000\n'
             'CURL_SEQ="' + curls + '"; KERNEL_SEQ="' + kernels + '"\n'
             'WATCH_K4="' + watch_k4 + '"; WATCH_K6=""; WATCH_STOP=""; WATCH_IP=""\n'
             'watch_log() { echo "LOG:$*" >&2; }\n'
@@ -185,8 +185,8 @@ class WatchCycleBehaviourTests(unittest.TestCase):
         `dialling wss://bridge... through the system's https proxy`。
         """
         (rc, curls, kernels), err = self.run_cycle(ip="", kernel="257")
-        self.assertEqual(rc, 2, "系统代理腿两次都断就是断,不许豁免")
-        self.assertEqual(curls, 2, "两次都失败才该去问内核")
+        self.assertEqual(rc, 2, "系统代理腿三次都断就是断,不许豁免")
+        self.assertEqual(curls, 3, "三次都失败才该去问内核")
         self.assertEqual(kernels, 1)
         self.assertIn("内核通道可达", err)
 
@@ -202,17 +202,30 @@ class WatchCycleBehaviourTests(unittest.TestCase):
 
     def test_kernel_second_shot_only_refines_the_reason(self):
         """内核补刀通了也照样停,但它把原因写准(「代理配置挂了」不是「节点死了」)。"""
-        (rc, _, kernels), err = self.run_cycle(curl_seq=["", ""],
+        (rc, _, kernels), err = self.run_cycle(curl_seq=["", "", ""],
                                                kernel_seq=["", "255"])
         self.assertEqual(rc, 2)
         self.assertEqual(kernels, 2)
         self.assertIn("255", err)
 
-    def test_four_empty_probes_is_a_confirmed_outage(self):
-        (rc, curls, kernels), _ = self.run_cycle(curl_seq=["", ""],
+    def test_three_empty_probes_are_a_confirmed_outage(self):
+        (rc, curls, kernels), _ = self.run_cycle(curl_seq=["", "", ""],
                                                  kernel_seq=["", ""])
         self.assertEqual(rc, 2)
-        self.assertEqual((curls, kernels), (2, 2))
+        self.assertEqual((curls, kernels), (3, 2))
+
+    def test_third_probe_clears_a_self_healing_blip(self):
+        """前两探同处一个 1~2 秒 TLS 微窗口、第三探(隔 3 秒)通了 = 抖动,不熔断。
+
+        2026-12-14 的真事:两探相隔 1 秒,`curl:35/35(TLS 握手失败)`,熔断并撤掉守护;
+        紧接着 2 秒间隔连测 12 次全通。第三探就是为这种窗口加的。
+        """
+        (rc, curls, kernels), _ = self.run_cycle(curl_seq=["", "", "1.2.3.4"],
+                                                 kernel_seq=[],
+                                                 watch_k4="v4:1.2.3.4")
+        self.assertEqual(rc, 0, "第三探通了就不该判断")
+        self.assertEqual(curls, 3)
+        self.assertEqual(kernels, 0, "既然后来通了,更不该去问内核")
 
     def test_live_kernel_does_not_hide_a_real_ip_change(self):
         (rc, _, _), _ = self.run_cycle(curl_seq=["1.2.3.4"], kernel_seq=[])

@@ -45,7 +45,7 @@ class WatchCycleTests(unittest.TestCase):
         这里只保证 watch 的撤停语义没被双通道改掉。
         """
         code = 'set -u\nWATCH_K4=""; WATCH_K6=""; WATCH_STOP=""\n'
-        code += "WATCH_PROBE_TIMEOUT=10; WATCH_PROBE_RETRY_TIMEOUT=6; WATCH_CONFIRM_GAP=0; WATCH_EXIT_TIMEOUT_MS=6000; WATCH_EXIT_RETRY_MS=3000\n"
+        code += "WATCH_PROBE_TIMEOUT=10; WATCH_PROBE_RETRY_TIMEOUT=6; WATCH_CONFIRM_GAP=0; WATCH_CONFIRM_GAP2=0; WATCH_EXIT_TIMEOUT_MS=6000; WATCH_EXIT_RETRY_MS=3000\n"
         code += 'watch_log() { :; }\n'
         code += 'curl() { [ -n "$NEXT_IP" ] && printf "ip=%s\\nloc=US\\n" "$NEXT_IP"; }\n'
         code += ('watch_exit_alive() {\n'

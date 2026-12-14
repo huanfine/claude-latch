@@ -8310,6 +8310,10 @@ NODE_HEALTH_DEAD_AFTER="${NODE_HEALTH_DEAD_AFTER:-2}"
 WATCH_PROBE_TIMEOUT="${WATCH_PROBE_TIMEOUT:-10}"   # 系统代理那条腿的首次上限(秒)
 WATCH_PROBE_RETRY_TIMEOUT="${WATCH_PROBE_RETRY_TIMEOUT:-6}"   # 复检上限(秒):只用来兜慢节点
 WATCH_CONFIRM_GAP="${WATCH_CONFIRM_GAP:-1}"        # 复检前的间隔(秒)
+# 第三探的间隔(秒)。2026-12-14 实测失败形态是 `curl:35/35(TLS 握手失败)`:
+# 两探只隔 1 秒,会一起落进同一个 1~2 秒的 TLS 微窗口(紧接着 2 秒间隔连测 12 次全通)。
+# 多等 3 秒专门挡这种自愈窗口 —— 不是把判据放宽到上游的 90 秒节奏,只多 3 秒。
+WATCH_CONFIRM_GAP2="${WATCH_CONFIRM_GAP2:-3}"
 # 出口节点是链式节点(固定 IP + dialer-proxy),要建完第一跳才回包。实测同一个
 # 出口连测:超时给 2.5s 时 8 次里 7 次失败、给 4s 时 6 次里 1 次失败、给 6s 时
 # 6 次全通(节点延迟始终 240~285ms)。**这不是节点抖动,是建链开销** ——
@@ -8318,8 +8322,8 @@ WATCH_EXIT_TIMEOUT_MS="${WATCH_EXIT_TIMEOUT_MS:-6000}"
 # 内核通道失败后再补一刀(短超时)。两刀都不回包才认定这一轮断了:
 # 单次 6s 的假失败率实测约 0/6,但它是唯一会立刻关掉用户会话的判据,值得多花 3 秒。
 WATCH_EXIT_RETRY_MS="${WATCH_EXIT_RETRY_MS:-3000}"
-# 连失几轮才熔断。**默认 1**:一轮走到这里已经是「系统代理两次 + 内核两刀」
-# 四次探测全空,这就是确认过的断,不需要再等 —— 等待期间 Claude 仍在拿坏路发请求。
+# 连失几轮才熔断。**默认 1**:一轮走到这里已经是「系统代理三次 + 内核两刀」
+# 五次探测全空,这就是确认过的断,不需要再等 —— 等待期间 Claude 仍在拿坏路发请求。
 WATCH_MISS_LIMIT="${WATCH_MISS_LIMIT:-1}"
 
 node_health_due() {
@@ -8789,21 +8793,26 @@ watch_curl_why() {
 
 # 两次探测的退出码 → 一句能进日志和熔断文案的注解。都成功就返回空(不占字数)。
 watch_curl_note() {
-    local a="${1:-0}" b="${2:-0}" why
-    if [ "$a" = "0" ] && [ "$b" = "0" ]; then
+    local a="${1:-0}" b="${2:-0}" c="${3:-0}" why
+    if [ "$a" = "0" ] && [ "$b" = "0" ] && [ "$c" = "0" ]; then
         return 0
     fi
     why="$(watch_curl_why "$a")"
     if [ "$a" != "$b" ]; then
         why="$why/$(watch_curl_why "$b")"
     fi
-    printf 'curl:%s/%s(%s)' "$a" "$b" "$why"
+    # 第三码只在它和前两个都不同时才另加一句 —— 否则 `7/28/28` 会写成
+    # 「连不上/超时/超时」,同一个原因说两遍。
+    if [ "$c" != "$a" ] && [ "$c" != "$b" ]; then
+        why="$why/$(watch_curl_why "$c")"
+    fi
+    printf 'curl:%s/%s/%s(%s)' "$a" "$b" "$c" "$why"
 }
 
 
 
 watch_cycle() {
-    local ip key kd rc1=0 rc2=0 note=""
+    local ip key kd rc1=0 rc2=0 rc3=0 note=""
     WATCH_MISS_REASON=""
     ip=$(watch_probe_ip "${WATCH_PROBE_TIMEOUT:-10}") || rc1=$?
     if [ -z "$ip" ]; then
@@ -8814,7 +8823,16 @@ watch_cycle() {
         ip=$(watch_probe_ip "${WATCH_PROBE_RETRY_TIMEOUT:-6}") || rc2=$?
     fi
     if [ -z "$ip" ]; then
-        # 两次都空 = 断。**不再拿内核通道豁免** —— Claude 桌面版自己就是走系统代理的
+        # 第三探:隔 3 秒再问一次。2026-12-14 实测失败的形态是 `curl:35/35
+        # (TLS 握手失败)` —— 两探相隔只有 1 秒,会一起落进同一个 1~2 秒的
+        # TLS 微窗口(随后 2 秒间隔连测 12 次全通),于是「自愈的抖动」被当成断,
+        # 直接熔断 + 撤掉守护。多等 3 秒能把这种窗口挡掉,又不至于把判据放宽到
+        # 上游 30s×3 的节奏(用户原话「封号是瞬时的」,这条线不能动)。
+        sleep "${WATCH_CONFIRM_GAP2:-3}"
+        ip=$(watch_probe_ip "${WATCH_PROBE_RETRY_TIMEOUT:-6}") || rc3=$?
+    fi
+    if [ -z "$ip" ]; then
+        # 三探全空 = 断。**不再拿内核通道豁免** —— Claude 桌面版自己就是走系统代理的
         # (本机日志:`dialling wss://bridge.claudeusercontent.com through the system's
         # https proxy`),那条腿断对 Claude 就是断。内核通道只用来把原因写清楚:
         # 「内核还通、系统代理配置挂了」和「节点/内核也死了」是两种事故,处理方式不同。
@@ -8823,21 +8841,21 @@ watch_cycle() {
         #
         # curl 的退出码跟着原因一起走:超时(28)和连不上本地端口(7)是两种事故,
         # 而原来的日志只写「两次失败」,等于把唯一的证据扔了。
-        note="$(watch_curl_note "$rc1" "$rc2")"
+        note="$(watch_curl_note "$rc1" "$rc2" "$rc3")"
         [ -n "$note" ] && note=" · $note"
         if type watch_exit_alive >/dev/null 2>&1; then
             kd=$(watch_exit_alive "${WATCH_EXIT_TIMEOUT_MS:-6000}")
             [ -n "$kd" ] || kd=$(watch_exit_alive "${WATCH_EXIT_RETRY_MS:-3000}")
             if [ -n "$kd" ]; then
-                WATCH_MISS_REASON="系统代理那条腿两次都断${note},内核通道仍可达 ${kd}ms(代理配置/系统代理异常)"
-                watch_log "判定断:系统代理腿两次失败${note};内核通道可达(${kd}ms) —— 按严格口径仍计失败"
+                WATCH_MISS_REASON="系统代理那条腿三次都断${note},内核通道仍可达 ${kd}ms(代理配置/系统代理异常)"
+                watch_log "判定断:系统代理腿三次失败${note};内核通道可达(${kd}ms) —— 按严格口径仍计失败"
                 return 2
             fi
-            WATCH_MISS_REASON="系统代理腿两次失败${note},内核通道也不可达"
-            watch_log "判定断:系统代理腿两次失败${note},内核通道也不可达"
+            WATCH_MISS_REASON="系统代理腿三次失败${note},内核通道也不可达"
+            watch_log "判定断:系统代理腿三次失败${note},内核通道也不可达"
             return 2
         fi
-        WATCH_MISS_REASON="系统代理腿两次都断${note}(内核接口不可用,无法进一步判断)"
+        WATCH_MISS_REASON="系统代理腿三次都断${note}(内核接口不可用,无法进一步判断)"
         return 2
     fi
     key=$(ip_key "$ip")

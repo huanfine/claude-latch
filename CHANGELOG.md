@@ -4,6 +4,26 @@
 每条都注明**触发条件 / 影响组件 / 根因**，方便日后判断「这条改动到底动了什么」。
 更细的工程依据（代码位置、实测命令、负例对照）在 [AGENTS.md](AGENTS.md)。
 
+## v1.8.31-dev（2026-12-14）
+
+### 修复
+
+- **出口探测加第三探（隔 3 秒），挡掉 1–2 秒的 TLS 自愈微窗口**
+  影响组件：`core/claude-switch.sh`（`watch_cycle` 增加第三次 `watch_probe_ip`；
+  新增判据 `WATCH_CONFIRM_GAP2` 默认 3；`watch_curl_note` 改成三码 `curl:a/b/c(原因)`；
+  判定文案「两次」→「三次」），`tests/test_watch_probe.py`（+2 例、改 4 例）、
+  `tests/test_watch.py`（沙盒补一个变量）。
+  触发条件：v1.8.30 的退出码把真因写清之后 —— `curl:35/35(TLS 握手失败)`，
+  而内核腿（HTTP generate_204）291/706ms 通。两探只隔 1 秒，会同时落进同一个
+  1–2 秒的 TLS 微窗口；紧接着我按 2 秒间隔连测 12 次全通。也就是说这种「自愈抖动」
+  被当成了断，直接熔断还撤掉了守护。
+  行为：一轮固定为 **系统代理(10s) → 隔 1s 复检(6s) → 隔 3s 第三探(6s) → 断**；
+  第三探通了就是抖动（不碰内核、不熔断）。`WATCH_MISS_LIMIT` 仍默认 **1** ——
+  一旦三次都空，第一轮确认就熔断。这不是把判据放宽到上游 90 秒节奏，只多 3 秒。
+  负例：`test_third_probe_clears_a_self_healing_blip`（前两探空、第三探通 → rc=0、
+  kernels=0）、`test_three_empty_probes_are_a_confirmed_outage`（三空 → rc=2、内核 2 刀）、
+  `test_curl_note_names_the_failure` 改成三码（`7/28/28` 不许把「超时」说两遍）。
+
 ## v1.8.30-dev（2026-12-14）
 
 ### 新增

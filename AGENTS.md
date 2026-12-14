@@ -281,10 +281,10 @@ App 检查入口已改为 `checkdetail --json`：JSON 成功时按 `reportRowMap
 
 3.1 **判据不跟上游节奏走；内核腿只解释原因，不豁免失败**（2026-12-14 用户原话：「Claude 封号是瞬时的」，直接否掉了把窗口对齐 `interval 30s × max-failed-times 3 = 90s` 的那一版）。代理组的自愈窗口是**上游愿意把请求押在坏路上多久**，不是我们的安全线。两条铁律：
 
-   - **误杀靠把探测做准，不靠多等几轮**。一轮固定为：系统代理（10s）→ 隔 1s 复检（6s）→ 断。`WATCH_MISS_LIMIT` 默认 **1**，第一轮确认就熔断。
+   - **误杀靠把探测做准，不靠多等几轮**。一轮固定为：系统代理（10s）→ 隔 1s 复检（6s）→ 隔 3s 第三探（6s）→ 断。`WATCH_MISS_LIMIT` 默认 **1**，第一轮确认就熔断。第三探是 2026-12-14 加的一刀：实测失败形态是 `curl:35/35(TLS 握手失败)`，两探只隔 1 秒会同时落进同一个 1–2 秒的 TLS 微窗口（随后 2 秒间隔连测 12 次全通），加这一刀挡掉自愈抖动，代价是判定晚 3 秒。
    - **内核通道说「可达」不许豁免**。v1.8.28 在这里 `return 0`，实测把真故障免掉了：Claude 桌面版自己就走系统代理（本机日志 `dialling wss://bridge.claudeusercontent.com through the system's https proxy`）。问内核**只为写清原因**——「代理配置/系统代理挂了」和「节点/内核也死了」处理方式不同，但两者都必须停。熔断文案要带上这个原因（`WATCH_MISS_REASON`），不能只写「代理可能已断」。
    - 内核通道的超时必须给 6s：实测同一个出口 2.5s 超时时 8 次里 7 次失败、4s 时 6 次里 1 次、6s 时 6 次全通（节点延迟始终 240~285ms）——**那是建链开销，不是节点抖动**。
-   - 判据参数（`WATCH_PROBE_TIMEOUT` / `WATCH_PROBE_RETRY_TIMEOUT` / `WATCH_CONFIRM_GAP` / `WATCH_EXIT_TIMEOUT_MS` / `WATCH_EXIT_RETRY_MS` / `WATCH_MISS_LIMIT`）只放在脚本头部判据区并带 `:-` 兜底。
+   - 判据参数（`WATCH_PROBE_TIMEOUT` / `WATCH_PROBE_RETRY_TIMEOUT` / `WATCH_CONFIRM_GAP` / `WATCH_CONFIRM_GAP2` / `WATCH_EXIT_TIMEOUT_MS` / `WATCH_EXIT_RETRY_MS` / `WATCH_MISS_LIMIT`）只放在脚本头部判据区并带 `:-` 兜底。
 
 3.1.1 **Claude 在跑时，不许碰它的链路**（2026-12-14 事故）。那天我在用户跑 Claude 时做了四件事：刷 root 守护（含 `dscacheutil -flushcache` + `HUP mDNSResponder`）、`pkill` App 换版本、对同一出口连做 24 次 delay 测量、把 858 项全量测试连跑三遍。会话被挤断（Claude 日志 `socket closed: 1006` / `TypeError: Failed to fetch`），而检查 16 项全 ok —— **出口 IP 没变，「出口一致」永远看得见通过，看不见被挤**。所以：
 
@@ -300,9 +300,10 @@ App 检查入口已改为 `checkdetail --json`：JSON 成功时按 `reportRowMap
    - 内核通道的结论**只写进原因，不改变判定**（见 3.1）：它可达也照样熔断。
    - 内核通道不可用（别的客户端、内核没起）时直接判这条腿失效，不许自己再造一条 curl 腿。
    - **探测必须带回 curl 的退出码**。`watch_probe_ip` 先接住输出再解析并 `return "$rc"`，
-     `watch_cycle` 用它拼出 `curl:28/28(超时)` 这类注解（`watch_curl_note`）。原来
-     `curl | sed | head` 的管道状态是 `head` 的，退出码被吞掉 —— 2026-12-14 用户问
-     「网络持续断连怎么回事」时，日志里只有「两次失败」，没有任何可查的证据。
+     `watch_cycle` 用它拼出 `curl:35/35/35(TLS 握手失败)` 这类注解（`watch_curl_note`，
+     三个码，同一个原因不重复写）。原来 `curl | sed | head` 的管道状态是 `head` 的，
+     退出码被吞掉 —— 2026-12-14 用户问「网络持续断连怎么回事」时，日志里只有
+     「两次失败」，没有任何可查的证据。
      28=超时、7=连不上本地代理端口、6=解析失败、35=TLS 握手失败、56=连接被重置。
 3.3 **「16 项以外」的发现必须进首屏，不许只剩一句「16/16 项通过」**（2026-12-14 用户原话：「**我们检测到什么有问题直接显示在列表里面，不是显示 16 通过，用户都不知道哪里出了问题**」）。那天 16 项全绿，`node-health.txt` 里写着「🏠 固定IP·美国-阿什本=超时(备选)」，`incidents.log` 里 25 分钟四条 `代理断开`，而首屏只有「16/16 项通过」。三条根因都在「信息在，但没上屏」：
 
