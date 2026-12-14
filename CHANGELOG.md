@@ -4,6 +4,53 @@
 每条都注明**触发条件 / 影响组件 / 根因**，方便日后判断「这条改动到底动了什么」。
 更细的工程依据（代码位置、实测命令、负例对照）在 [AGENTS.md](AGENTS.md)。
 
+## v1.8.27-dev（2026-12-14）
+
+### 新增
+
+- **`node-health`：点名各跳池里的死节点**
+  影响组件：`core/claude-switch.sh`（新增 `node_health` / `node_probe_url` / `node_health_due`）、
+  `watch` 循环、`checkdetail` 末尾的 `INFO:` 行。
+  触发条件：用户反映「好几次连接断联」。查下来的事实不是网络断，而是 `🥢 鱼源·HY`（现名
+  `🐠 鱼源·HY`）三个犹他州节点在超时与 805ms 之间反复横跳、`🏠 固定IP·美国-阿什本` 同样
+  在 752ms 与超时之间跳，而 Clash 的 fallback/url-test **只会跳过**超时节点，不会把它从
+  候选里踢掉，也不告诉任何人谁死了 —— 上游只看到「出口探测连续 3 次失败」。
+  行为：每 15 分钟（`NODE_HEALTH_INTERVAL`）后台巡检一次，沿 `dialer-proxy` 展开整条链，
+  对每一跳的池做一次整组测速，把「连续 2 轮（`NODE_HEALTH_DEAD_AFTER`）超时」的节点点名
+  写进 `node-health.txt` 并在结论为 warn/fail 时记一条 `incidents.log`。只读：不切节点、
+  不改配置、不重启客户端。
+
+### 修复
+
+- **巡检自己会把内核压到假超时（实现过程中实测踩到）**
+  影响组件：`_node_health_run` 的取数方式。
+  根因：第一版对 43 个节点并发打 `/proxies/{n}/delay`，实测 41 个候选里 20 个报超时；
+  同一批节点改走 `/group/{name}/delay` 后 26 个全通、74~190ms。**逐节点并发探测会建立
+  N 条连接，巡检本身成了故障源。** 现在每个池只发一次整组测速请求，并发由内核自己控。
+  负例：`tests/test_node_health.py::test_never_probes_each_node_one_by_one` 断言源码里
+  不得再出现 `ThreadPoolExecutor`，且必须走 `/group/%s/delay`。
+
+- **「备选出口挂了」曾被判成「当前出口挂了」**
+  影响组件：报告判定。
+  根因：旧逻辑对任一出口候选超时都置 `exitfail`，实测「经良心云 360ms 通、美国-阿什本
+  超时」被判 fail，用户会以为网断了跑去换线路，反而打断一次正常会话。
+  行为：只有根组 `now` 那个节点超时才 fail，备选超时只是 warn。
+
+- **单次探测不足以判出口，出口改为复测一次**
+  影响组件：出口补测。
+  根因：同一个固定 IP 节点连测三次实测为 256ms / 272ms / Timeout —— 单次超时只是抖动。
+  与 `watch` 里「整轮失败先复检一次」同口径：宁可多花一次请求，不可误报断网。
+
+### 治理
+
+- **测速目标不再硬编码在功能层**
+  影响组件：`node_probe_url()`。
+  根因：`https://www.gstatic.com/generate_204` 是**订阅/机器设置**，写死在脚本里会让换一套
+  线路后「整池节点被判死」。而组名在配置里常写成 YAML 转义形（`\U0001F3E0 固定IP·容灾`），
+  所以 `node_probe_url` 按组名还原转义后从 `clash-verge.yaml` 的该组 `url:` 字段读真值，
+  代码里只留 `DEFAULT_PROBE_URL` 作兜底。同一条纪律：出口 IP 也不写死，由内核
+  `/proxies` 的 `dialer-proxy` 关系动态展开。
+
 ## v1.8.26-dev（2026-12-13）
 
 ### 修复

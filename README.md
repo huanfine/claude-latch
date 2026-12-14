@@ -348,6 +348,7 @@ shasum -a 256 ~/.local/bin/claude-switch.sh   # 与仓库 SHA256SUMS 核对
 | 命令 | 说明 |
 |---|---|
 | `node-scan` | 只读扫描候选节点并按纯净度排名 |
+| `node-health` | 只读巡检每一跳的候选池，点名连续超时的死节点；`watch` 每 15 分钟自动跑一次 |
 | `node-apply [节点名]` | 门禁允许时切到最优节点并固定，不达标自动回滚 |
 | `slot-node list / get / set / clear` | 槽位与出口的绑定管理 |
 | `ip-baseline show / accept` | 查看 / 重设本实例的固定出口 |

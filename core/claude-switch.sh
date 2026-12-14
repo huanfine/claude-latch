@@ -5364,6 +5364,10 @@ checkdetail() {
             fi
         fi
     fi
+    # 附加结论(不占 16 项):最近一次节点巡检的结果。加第 17 项会改契约 ——
+    # 界面按 16 项渲染进度,JSON schema 与测试断言也都按 16 计数,所以这里用
+    # INFO 行只作「结论的补充证据」,不参与 pass/fail 判定。
+    echo "INFO:节点巡检 $(node_health_summary 2>/dev/null)"
 }
 
 # ---------- 节点扫描(只读) ----------
@@ -8243,6 +8247,382 @@ stop_claude_now() {
 
 # 一轮快速复查:只做「一变就必须停」的项,单次约 2 秒。
 # 慢项(STUN/生态可达性)留给整轮 check,靠 full_every 兜底。
+# ---------- 节点健康巡检 ----------
+# 为什么要有这一项:Clash 的 fallback/url-test 只会「跳过」超时节点,不会把死节点
+# 从候选里踢掉,也不告诉任何人谁死了。于是一个半死的节点会一直躺在池子里,
+# 等当前节点一抖,它就被选中 —— 而在上游我们只看到「出口探测连续失败」,
+# 查不到是哪一层、哪一个节点坏了。这里定期点名:哪一层、哪个节点、连续几次超时。
+#
+# 边界:只读内核 /proxies 与 /proxies/{name}/delay,不切节点、不改配置、不重启。
+# 测速目标用 gstatic/generate_204 —— 和代理组自己的健康检查同一个 url,
+# 口径一致才能解释「为什么组认为它活着,我们却探不通」。
+NODE_HEALTH_FILE="$BASE/node-health.txt"      # 最近一次结果(给人看)
+NODE_HEALTH_STATE="$BASE/node-health.state"   # 节点<TAB>连续超时次数
+NODE_HEALTH_TS="$BASE/node-health.ts"         # 上次跑完的 epoch
+NODE_HEALTH_RUN="$BASE/node-health.run"       # 本轮正在跑的标记(时间戳)
+NODE_HEALTH_RUN_TTL="${NODE_HEALTH_RUN_TTL:-60}"
+NODE_HEALTH_INTERVAL="${NODE_HEALTH_INTERVAL:-900}"   # 15 分钟
+NODE_HEALTH_TIMEOUT="${NODE_HEALTH_TIMEOUT:-3}"       # 每个池测活时的单节点上限(秒)
+# 出口节点要建完 dialer 链才回包,比池内单节点慢,单独给一个更宽的上限。
+NODE_HEALTH_EXIT_TIMEOUT="${NODE_HEALTH_EXIT_TIMEOUT:-6}"
+# 只在组配置里读不到 url 时才用。它必须是兜底,不能是唯一来源 ——
+# 真正决定用哪个地址做健康检查的是订阅,不是这份代码。
+DEFAULT_PROBE_URL="https://www.gstatic.com/generate_204"
+
+# 连续两轮探测不到才算「死」。一轮超时可能只是当时那一次抖动 ——
+# 只报一轮会让每一次网络毛刺都被写成事故,报告很快就不值得看了。
+NODE_HEALTH_DEAD_AFTER="${NODE_HEALTH_DEAD_AFTER:-2}"
+
+node_health_due() {
+    local ts now
+    [ -n "$NODE_HEALTH_INTERVAL" ] || return 1
+    ts=$(cat "$NODE_HEALTH_TS" 2>/dev/null)
+    case "${ts:-}" in ''|*[!0-9]*) return 0 ;; esac
+    now=$(date +%s)
+    [ $((now - ts)) -ge "$NODE_HEALTH_INTERVAL" ]
+}
+
+# 取最近一次巡检的结论,给 checkdetail 拼一行。没有记录时明说没跑过,
+# 不能静默省略 —— 否则「没这一行」和「一切正常」看起来一模一样。
+node_health_summary() {
+    [ -f "$NODE_HEALTH_FILE" ] || { echo '未巡检(运行 node-health 建立基线)'; return 0; }
+    sed -n 's/^结论=//p' "$NODE_HEALTH_FILE" 2>/dev/null | head -1
+}
+
+# 测速目标是**机器/订阅的设置**,不是功能常量:同一个 App 换一套订阅,gstatic
+# 就可能整条不可达,那时巡检会把几十个健康节点一律判死。代理组自己在配置里写了
+# 拿哪个 url 做健康检查,直接读那一份 —— 功能层只负责逻辑,不替用户决定线路。
+# 组名在配置里常写成 YAML 转义形(\U0001F3E0 …),比较前要还原,但只能转义还原,
+# 不能用 unicode_escape 整串解码 —— 那会把中文一起按 latin-1 拆坏。
+node_probe_url() {
+    local g="${1:-}" cfg="$CLASH_DIR/clash-verge.yaml"
+    [ -n "$g" ] && [ -f "$cfg" ] || return 1
+    "${CLAUDE_SWITCHER_PYTHON:-python3}" - "$cfg" "$g" <<'PYEOF'
+import re
+import sys
+
+path, want = sys.argv[1], sys.argv[2]
+
+
+def unquote(val):
+    val = val.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+        val = val[1:-1]
+    return re.sub(r"\\U([0-9A-Fa-f]{8})|\\u([0-9A-Fa-f]{4})",
+                  lambda m: chr(int(m.group(1) or m.group(2), 16)), val)
+
+
+inside = False
+current = None
+try:
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if re.match(r"^proxy-groups:\s*$", line):
+                inside = True
+                continue
+            if inside and re.match(r"^[A-Za-z-]+:", line):
+                break
+            if not inside:
+                continue
+            m = re.match(r"^- name:\s*(.+?)\s*$", line)
+            if m:
+                current = unquote(m.group(1))
+                continue
+            m = re.match(r"^\s+url:\s*(.+?)\s*$", line)
+            if m and current == want:
+                print(unquote(m.group(1)))
+                sys.exit(0)
+except OSError:
+    sys.exit(1)
+sys.exit(1)
+PYEOF
+}
+
+node_health() {
+    local quiet=0 rc
+    case "${1:-}" in --quiet|-q) quiet=1 ;; esac
+    [ "$PROXY_MODE" = "clash-verge" ] || { echo "FAIL:节点巡检仅支持 Clash Verge"; return 1; }
+    # 没有配置文件就说明这不是我们要管的环境(隔离测试、临时 HOME)。
+    # 不加这道守卫,测试会退到 /var/run 下真实内核的 socket 去打真实节点。
+    [ -f "$CLASH_DIR/clash-verge.yaml" ] || { echo "FAIL:未检测到 Clash Verge 配置"; return 1; }
+    mkdir -p "$BASE" 2>/dev/null
+    # 单实例:用时间戳标记而不是锁目录。目录要靠 rmdir 清理,而有些环境把
+    # rmdir 换成了只读/安全包装(实测本机会拒绝),清理失败就会永久卡在
+    # 「上一轮还在跑」。一轮巡检 20 秒内结束,60 秒标记自动失效,
+    # 被 SIGKILL 也只会多等一分钟,不会把功能锁死。
+    if [ -f "$NODE_HEALTH_RUN" ]; then
+        local prev now
+        prev=$(cat "$NODE_HEALTH_RUN" 2>/dev/null)
+        case "${prev:-}" in
+            ''|*[!0-9]*) ;;
+            *)
+                now=$(date +%s)
+                if [ $((now - prev)) -lt "$NODE_HEALTH_RUN_TTL" ]; then
+                    echo "SKIP:上一轮巡检还在跑"
+                    return 0
+                fi ;;
+        esac
+    fi
+    date +%s > "$NODE_HEALTH_RUN" 2>/dev/null
+    _node_health_run "$quiet"
+    rc=$?
+    rm -f "$NODE_HEALTH_RUN" 2>/dev/null
+    return $rc
+}
+
+_node_health_run() {
+    local quiet="$1" sock raw t0 cost probe
+    sock=$(clash_sock 2>/dev/null) || { echo "FAIL:读不到内核控制接口(客户端未启动?)"; return 1; }
+    # 测速目标来自机器设置(代理组自己的健康检查 url),代码里只留兜底。
+    probe=$(node_probe_url "${PROXY_GROUP:-}" 2>/dev/null)
+    [ -n "$probe" ] || probe="$DEFAULT_PROBE_URL"
+    t0=$(date +%s)
+    # 取数只打两次内核:一次 /proxies 展开链路,然后每个池一次 /group/{name}/delay。
+    # **不要**逐节点打 /proxies/{n}/delay —— 实测 43 路并发会把内核压到 20 个节点
+    # 假超时,巡检自己就成了故障源。整组测速的并发由内核控,一次 5 秒、零假超时。
+    raw=$("${CLAUDE_SWITCHER_PYTHON:-python3}" - "$sock" "${PROXY_GROUP:-}" \
+          "$NODE_HEALTH_TIMEOUT" "$probe" "$NODE_HEALTH_EXIT_TIMEOUT" <<'PYEOF'
+import json, sys, time, urllib.parse, subprocess
+
+sock, group, tmo, URL, exit_tmo = (sys.argv[1], sys.argv[2], int(sys.argv[3]),
+                                   sys.argv[4], int(sys.argv[5]))
+Q = urllib.parse.quote(URL, safe="")
+GROUP_TYPES = {"Selector", "Fallback", "URLTest", "LoadBalance", "Relay"}
+
+
+def api(path, t=30):
+    try:
+        r = subprocess.run(["curl", "-s", "--max-time", str(t), "--unix-socket", sock,
+                            "http://localhost" + path], capture_output=True, text=True)
+        return r.stdout or ""
+    except Exception:
+        return ""
+
+
+if not group:
+    print("ERROR\t环境层没有代理组(先跑 fix 或 env-set)")
+    sys.exit(0)
+
+try:
+    proxies = (json.loads(api("/proxies") or "{}") or {}).get("proxies") or {}
+except Exception:
+    print("ERROR\t内核接口返回无法解析")
+    sys.exit(0)
+
+if group not in proxies:
+    print("ERROR\t代理组不存在: " + group)
+    sys.exit(0)
+
+groups, seen = [], set()
+
+
+def is_group(name):
+    return ((proxies.get(name) or {}).get("type") or "") in GROUP_TYPES
+
+
+def walk(name, depth=0):
+    if depth > 8 or name in seen:
+        return
+    p = proxies.get(name)
+    if not p:
+        return
+    seen.add(name)
+    if is_group(name):
+        groups.append([name, p.get("type") or "", p.get("now") or "", list(p.get("all") or [])])
+        if p.get("now"):
+            walk(p["now"], depth + 1)
+    else:
+        # dialer-proxy 就是「第一跳」:固定 IP 节点本身在 66.17.65.38,
+        # 真正可换、会坏、会抖的是到它的那一段。
+        if p.get("dialer-proxy"):
+            walk(p["dialer-proxy"], depth + 1)
+
+
+walk(group)
+
+# 出口 = 根组(env.json 锁定的那个)候选里的具体节点。dialer 链上更深的叶子不算
+# 出口 —— 它们是第一跳,归各自那一层的池统计。否则报告会写「出口=日本高速04」,
+# 而用户真正押上的是固定 IP 66.17.65.38。
+root_alts = [c for c in groups[0][3] if not is_group(c)]
+
+delay = {}
+
+# 先测出口,再测池子。顺序不能反:整组测速会在几秒内建几十条连接,池子测完再测
+# 出口时链式节点(固定IP + dialer-proxy)常常建不起新链,实测就变成两个出口全超时
+# —— 而几分钟前它们还是 250ms。报告里最不能错的就是这一条,所以它先跑、给更宽的超时。
+for n in root_alts:
+    enc = urllib.parse.quote(n, safe="")
+    # 出口必须复测。实测同一个固定 IP 节点连测三次是 256ms / 272ms / Timeout ——
+    # 单次超时只是抖动,而这条结论唯一会触发 fail,错了会让用户中断一次正常会话。
+    # 与 watch 里「整轮失败先复检一次」同一个口径:宁可多花一次请求,不可误报断网。
+    delay[n] = 0
+    for attempt in range(2):
+        out = api("/proxies/%s/delay?url=%s&timeout=%d" % (enc, Q, exit_tmo * 1000),
+                  exit_tmo + 6)
+        try:
+            d = json.loads(out)
+        except Exception:
+            d = {}
+        if "delay" in d:
+            delay[n] = int(d.get("delay") or 0)
+            break
+        if attempt == 0:
+            time.sleep(0.5)
+
+for gname, _, _, gall in groups:
+    if not gall:
+        continue
+    enc = urllib.parse.quote(gname, safe="")
+    out = api("/group/%s/delay?url=%s&timeout=%d" % (enc, Q, tmo * 1000), 30)
+    try:
+        for k, v in (json.loads(out) or {}).items():
+            if k not in delay:      # 出口那条已测过,别让整组结果覆盖它
+                delay[k] = int(v or 0)
+    except Exception:
+        pass
+
+nodes = []
+for gname, _, _, gall in groups:
+    for c in gall:
+        if not is_group(c) and c not in nodes:
+            nodes.append(c)
+for n in root_alts:
+    if n not in nodes:
+        nodes.append(n)
+
+for gname, gkind, gnow, gall in groups:
+    print("G\t%s\t%s\t%s\t%d" % (gname, gkind, gnow, len(gall)))
+for n in root_alts:
+    print("X\t%s" % n)
+for gname, _, _, gall in groups:
+    for c in gall:
+        if not is_group(c):
+            print("C\t%s\t%s" % (gname, c))
+for n in nodes:
+    # 只输出内核真的给过结论的节点。整组测速的返回字典不是「每个候选一条」——
+    # 组中组、以及内核本轮跳过的候选都不会出现;按 0 补齐就等于把它们判成超时,
+    # 报告会凭空冒出十几个「死节点」。
+    if n in delay:
+        print("D\t%s\t%d" % (n, delay[n]))
+PYEOF
+)
+    case "$raw" in
+        ERROR*) echo "FAIL:$(printf '%s' "$raw" | sed -n 's/^ERROR\t//p' | head -1)"; return 1 ;;
+        '') echo "FAIL:巡检没有拿到数据(内核未响应)"; return 1 ;;
+    esac
+    cost=$(( $(date +%s) - t0 ))
+    printf '%s\n' "$raw" > "$BASE/.node-health.raw"
+
+    # 连续超时计数。成功一次就清零:死节点的定义是「一直不通」,不是「曾经不通」。
+    [ -f "$NODE_HEALTH_STATE" ] || : > "$NODE_HEALTH_STATE"
+    awk -F'\t' '$1=="D"{print $2 "\t" $3}' "$BASE/.node-health.raw" > "$BASE/.node-health.delay"
+    awk -F'\t' 'FILENAME==ARGV[1]{old[$1]=$2+0;next}
+        { n=$1; d=$2+0; f = (d>0) ? 0 : (old[n]+1); print n "\t" f }' \
+        "$NODE_HEALTH_STATE" "$BASE/.node-health.delay" > "$BASE/.node-health.state.new"
+    mv "$BASE/.node-health.state.new" "$NODE_HEALTH_STATE"
+
+    # 出报告。判定口径:
+    #   fail —— 当前出口那一跳探不通(等于现在就是断的)
+    #   warn —— 有节点连续 N 轮不通,或某个组的当前选中节点不通
+    #   ok   —— 全部通
+    #
+    # 只用 BWK awk 也有的能力:没有 strftime(那是 gawk 扩展,macOS 自带的没有),
+    # 时间由外面 -v 传进来。`-v` 必须全部放在脚本之前,写在文件参数后面会被当成文件名。
+    # 「没测到」和「测了不通」必须分开:一轮只测上限个节点,被截断的候选没有 delay,
+    # 按 0 处理就会把「没轮到」误报成超时。
+    local nd
+    nd=$(wc -l < "$BASE/.node-health.delay" 2>/dev/null | tr -d ' ')
+    case "${nd:-}" in ''|*[!0-9]*) nd=0 ;; esac
+    awk -F'\t' -v dead_after="$NODE_HEALTH_DEAD_AFTER" -v cost="$cost" \
+        -v grp="${PROXY_GROUP:-?}" -v nd="$nd" -v ts="$(date '+%m-%d %H:%M:%S')" '
+        # 用 FILENAME 判第一个文件,不用 FNR==NR:state 第一次是空文件,
+        # 空文件下 NR 不增长,第二个文件的首行会被 FNR==NR 当成第一个文件吃掉
+        # —— 表现的正是「报告能生成,但一个节点都没算进去」。
+        FILENAME==ARGV[1] { fails[$1]=$2+0; next }
+        $1=="G" { ng++; gname[ng]=$2; gnow[ng]=$4; gtotal[$2]=$5; if (ng == 1) rootnow = $4 }
+        $1=="C" { owner[$3]=$2 }
+        $1=="X" { exitlist[++nx]=$2 }
+        $1=="D" { delay[$2]=$3+0; tested[$2]=1; tcnt[owner[$2]]++ }
+        END {
+            printf "节点巡检 %s 组=%s 测=%d 耗时=%ds\n", ts, grp, nd, cost
+            for (i = 1; i <= nx; i++) {
+                n = exitlist[i]
+                if (n in printed) continue
+                printed[n] = 1
+                if (!(n in tested)) {
+                    printf "出口  %s=未测(超出本轮上限)\n", n
+                } else if (delay[n] > 0) {
+                    printf "出口  %s=%dms%s\n", n, delay[n], (n == rootnow ? "(当前)" : "")
+                } else {
+                    # 只有「当前正在用的出口」不通才是 fail。备选出口挂了是 warn ——
+                    # 现在流量还好好的,把它判成 fail 会让用户以为网断了,
+                    # 跑去换线路,反而打断一次本来正常的会话。
+                    printf "出口  %s=超时%s\n", n, (n == rootnow ? "(当前)" : "(备选)")
+                    if (n == rootnow) exitfail = 1; else altdown = 1
+                }
+            }
+            for (g = 1; g <= ng; g++) {
+                gn = gname[g]
+                if (tcnt[gn] + 0 == 0) continue
+                miss = 0; deads = ""
+                for (n in owner) {
+                    if (owner[n] != gn || !(n in tested)) continue
+                    if (delay[n] <= 0) {
+                        miss++
+                        if (fails[n] + 0 >= dead_after)
+                            deads = deads (deads == "" ? "" : " ") n
+                    }
+                }
+                if (miss > 0) {
+                    printf "池 %s=%d/%d 超时", gn, miss, tcnt[gn]
+                    if (gtotal[gn] + 0 > tcnt[gn]) printf "(内核本轮测了 %d/%d 个)", tcnt[gn], gtotal[gn]
+                    if (deads != "") { printf " · 连续超时: %s", deads; ndeadd++ }
+                    printf "\n"
+                }
+                if (gnow[g] != "" && (gnow[g] in tested) && delay[gnow[g]] + 0 <= 0) {
+                    printf "当前 %s 选中的 %s 不通\n", gn, gnow[g]
+                    nowfail = 1
+                }
+            }
+            # 当前链路任何一跳到不通都是 fail:出口能出去但中间那跳纳的节点坏了,
+            # 等于下一分钟就会断,不能等它自己发作。
+            if (exitfail || nowfail) v = "fail"
+            else if (ndeadd > 0 || altdown) v = "warn"
+            else v = "ok"
+            if (v == "ok") printf "结论=ok 出口与各跳候选均可达\n"
+            else if (v == "warn") {
+                if (altdown) printf "结论=warn 当前出口可用,但备用出口不可用"
+                else printf "结论=warn %d 个池里有连续超时节点(见上)", ndeadd
+                printf ",当前出口尚可\n"
+            }
+            else printf "结论=fail 当前出口探不通,先换线路再复查\n"
+        }' "$NODE_HEALTH_STATE" "$BASE/.node-health.raw" > "$NODE_HEALTH_FILE" 2>"$BASE/.node-health.err"
+    # 报告生成失败(awk 打不开文件、格式不对)时不能只留一份空报告:
+    # 空报告会被 checkdetail 读成「没巡检过」,故障就变成沉默了。
+    if [ ! -s "$NODE_HEALTH_FILE" ] || [ -s "$BASE/.node-health.err" ]; then
+        echo "FAIL:巡检报告生成失败$(head -1 "$BASE/.node-health.err" 2>/dev/null | sed 's/^/: /')"
+        NODE_HEALTH_KEEP=1
+    fi
+    # 排查时留现场:NODE_HEALTH_KEEP=1 时不删中间文件。
+    if [ "${NODE_HEALTH_KEEP:-}" = "1" ]; then
+        echo "INFO:中间文件保留在 $BASE/.node-health.raw / .node-health.delay"
+    else
+        rm -f "$BASE/.node-health.raw" "$BASE/.node-health.delay" "$BASE/.node-health.err"
+    fi
+    date +%s > "$NODE_HEALTH_TS"
+
+    if [ "$quiet" = "1" ]; then
+        return 0
+    fi
+    cat "$NODE_HEALTH_FILE"
+    # 只有出现「连续超时的死节点」才记事件。每 15 分钟写一条「一切正常」会把
+    # incidents.log 冲成流水账,那是给人看的事故列表,不是监控曲线。
+    local verdict
+    verdict=$(sed -n 's/^结论=\([a-z]*\).*/\1/p' "$NODE_HEALTH_FILE" 2>/dev/null | head -1)
+    [ "$verdict" = "warn" ] || [ "$verdict" = "fail" ] || return 0
+    watch_incident "节点巡检:$(sed -n 's/^结论=//p' "$NODE_HEALTH_FILE" 2>/dev/null | head -1)" "节点巡检"
+}
+
 watch_cycle() {
     local ip key
     ip=$(curl -s --max-time 6 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | sed -n 's/^ip=//p' | head -1)
@@ -8357,6 +8737,10 @@ watch() {
         fi
         # 这一轮平安落地,再吐一次心跳。
         echo "BEAT:$(date +%s)"
+        # 节点巡检:默认 15 分钟一轮。必须丢到后台 —— 它要并发测几十个节点、
+        # 耗时十几秒,占着前台就等于这十几秒不探测出口,一次漏判就够触发熔断。
+        # stdin 也断开:后台进程继承终端 stdin 会在终端退出后变成孤儿。
+        node_health_due && ( node_health --quiet </dev/null >/dev/null 2>&1 & )
         sleep "$interval"
     done
 }
@@ -9011,6 +9395,8 @@ help() {
                        不切节点 / 不动巡检 / 不写 IP 漂移;已有实例时只出报告
   node-apply           把报告里的最优节点切上去并固定(仅门禁允许时)
                        切前须已停守护、切后复查出口国家,不达标自动回滚
+  node-health          只读巡检每一跳的候选池,点名连续超时的死节点
+                       不切节点 / 不改配置;watch 每 15 分钟自动跑一次
   switch A–H           切换到某个账号并启动 Claude(会先退出 Claude Duet,它不占槽位)
   status               当前账号、出口、代理状态的摘要(duet=1 表示 Claude Duet 在跑)
 
@@ -9151,6 +9537,7 @@ case "$operation" in
     fix) lease_revoke; fix ;;
     set-webrtc-policy) lease_revoke; set_webrtc_policy "${2:-}" ;;
     node-scan) scan_nodes ;;
+    node-health) node_health "${2:-}" ;;  # 只读巡检:点名各跳池里的连续超时节点
     node-apply) node_apply "${2:-}" ;;
     slot-node)
         case "${2:-list}" in
