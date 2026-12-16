@@ -2555,8 +2555,11 @@ clash_sock() {
 clash_mixed_port() {
     local cfg="$CLASH_DIR/clash-verge.yaml" p=""
     [ -f "$cfg" ] || return 1
-    p=$(sed -n 's/^mixed-port:[[:space:]]*//p' "$cfg" | tr -d '"' | head -1)
-    [ -n "$p" ] || p=$(sed -n 's/^port:[[:space:]]*//p' "$cfg" | tr -d '"' | head -1)
+    # 端口是 YAML 标量,可能带引号/行内注释/行尾空白或 CRLF。只认数字,
+    # 读不干净宁可判失败 —— 拿错端口会让 watch_sysproxy_ok 误报系统代理失效。
+    p=$(sed -n 's/^[[:space:]]*mixed-port:[[:space:]]*//p' "$cfg" | head -1)
+    [ -n "$p" ] || p=$(sed -n 's/^[[:space:]]*port:[[:space:]]*//p' "$cfg" | head -1)
+    p=$(printf '%s' "$p" | sed 's/#.*$//' | tr -d '[:space:]' | sed -e "s/[\"']//g")
     case "$p" in ''|*[!0-9]*) return 1 ;; esac
     printf '%s\n' "$p"
 }
@@ -8599,7 +8602,10 @@ for raw in lines:
         continue
     m = re.match(r"^\s+server:\s*(.+?)\s*$", raw)
     if m:
-        cur_server = unquote(m.group(1))
+        val = m.group(1)
+        if not (len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'"):
+            val = re.sub(r"\s+#.*$", "", val)
+        cur_server = unquote(val)
         continue
 if cur_name == want and cur_server:
     print(cur_server)

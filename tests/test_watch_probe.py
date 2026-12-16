@@ -313,6 +313,23 @@ class WatchSysproxyTests(unittest.TestCase):
             out = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
             self.assertIn("rc=1", out.stdout, "配置不存在时不许退回写死端口")
 
+    def test_mixed_port_tolerates_yaml_noise(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "clash-verge.yaml"
+            script = ('CLASH_DIR=%s\n' % shell_quote(tmp) + extract("clash_mixed_port")
+                      + '\np=$(clash_mixed_port); echo "p=$p rc=$?"\n')
+            cfg.write_text('mixed-port: "7897"   # mixed\n', encoding="utf-8")
+            out = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
+            self.assertIn("p=7897 rc=0", out.stdout, "引号与行内注释不该让端口读不出来")
+
+            cfg.write_text("port: 7890 # fallback\r\n", encoding="utf-8")
+            out = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
+            self.assertIn("p=7890 rc=0", out.stdout, "老写法 + CRLF 也要认")
+
+            cfg.write_text("mixed-port: auto\n", encoding="utf-8")
+            out = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
+            self.assertIn("rc=1", out.stdout, "读不成数字就失败,不许猜")
+
 
 class WatchChainTests(unittest.TestCase):
     """链路是否仍钉在固定节点上。"""
@@ -389,6 +406,28 @@ class WatchChainTests(unittest.TestCase):
             self.assertEqual(lines[2:4], ["198.51.100.9", "rc=0"], out.stdout + out.stderr)
             self.assertEqual(lines[4:5], ["rc=1"], "不存在的节点 / 组里的 server 不算")
             self.assertNotIn("192.0.2.99", out.stdout)
+
+    def test_node_server_tolerates_quotes_comments_and_crlf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "clash-verge.yaml"
+            cfg.write_bytes((
+                "proxies:\r\n"
+                "- name: \"固定节点\"\r\n"
+                "  server: \"203.0.113.10\"  # primary\r\n"
+                "- name: fallback-node\r\n"
+                "  server: 198.51.100.9 # backup\r\n"
+                "proxy-groups:\r\n"
+                "- name: G\r\n"
+                "  server: 192.0.2.99\r\n").encode("utf-8"))
+            script = ('CLASH_DIR=%s\n' % shell_quote(tmp) + extract("node_server") + "\n"
+                      'node_server "固定节点"; echo "rc=$?"\n'
+                      'node_server fallback-node; echo "rc=$?"\n')
+            out = subprocess.run(["/bin/bash", "-c", script],
+                                 capture_output=True, text=True, timeout=20,
+                                 env=dict(os.environ, CLAUDE_SWITCHER_PYTHON="/usr/bin/python3"))
+            lines = out.stdout.strip().splitlines()
+            self.assertEqual(lines[0:2], ["203.0.113.10", "rc=0"], out.stdout + out.stderr)
+            self.assertEqual(lines[2:4], ["198.51.100.9", "rc=0"], out.stdout + out.stderr)
 
 
 class WatchGuardLayerTests(unittest.TestCase):
@@ -654,6 +693,14 @@ class WatchGateProbeOnlyTests(unittest.TestCase):
     def test_empty_failure_is_not_soft(self):
         self.assertEqual(self.run_gate("FAIL:", []), 1)
         self.assertEqual(self.run_gate("", []), 1)
+
+    def test_probe_match_is_exact_and_literal(self):
+        self.assertEqual(self.run_gate("FAIL:XAnthropic生态不可达(000/401)",
+                                       ["Anthropic生态不可达(000/401)"]), 1,
+                         "整行匹配:前缀相同不算探测项")
+        self.assertEqual(self.run_gate("FAIL:WebRTC:无候选(udp 3478)",
+                                       ["WebRTC:无候选(udp 3478)"]), 0,
+                         "按字面匹配:括号/空格不被当正则或分隔符")
 
     def test_check_writes_probe_failures_to_the_side_file(self):
         """check 自己把经 probe_failure 记下的条目写出去 —— 单一事实来源。"""

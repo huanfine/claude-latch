@@ -27,6 +27,11 @@
   触发条件：04:27 `claude.ai` 单次 `000`、`api.anthropic.com` 回 `401`（401 = 可达，未带 key 的正常响应）被「任一 000」判成不可达。
   负例：`tests/test_egress_probe.py`（`test_single_endpoint_timeout_with_api_reachable_is_not_unreachable`、`test_api_timeout_with_claude_ai_reachable_is_not_unreachable`、`test_strict_baseline_still_needs_both_endpoints_down`、`EcologyProbeRetryTests` 4 例）。
 
+- **保护层读取 YAML 的边界容错**
+  影响组件：`core/claude-switch.sh`（`clash_mixed_port` 去掉引号、行内注释、空白与 CRLF 后再校验纯数字，读不干净仍返回失败；`node_server` 解析带引号或行内注释的 `server`）。
+  触发条件：配置写成 `mixed-port: "7897" # comment` 或 CRLF 时，旧解析读成非数字，`watch_sysproxy_ok` 会误报「系统代理没指向 Clash 端口」；`server: 203.0.113.10 # primary` 会被当成 `server` 全文与基线比较而误判链路漂移。
+  负例：`tests/test_watch_probe.py`（`test_mixed_port_tolerates_yaml_noise`、`test_node_server_tolerates_quotes_comments_and_crlf`、`test_probe_match_is_exact_and_literal`，后者钉住探测项分类必须整行、按字面匹配）。
+
 ## v1.8.32-dev（2026-12-14）
 
 用户在 v1.8.31 的截图上问了三个问题，都是**界面在说黑话、或者自己打自己**：
