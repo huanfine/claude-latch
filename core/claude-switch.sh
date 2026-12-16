@@ -2550,6 +2550,17 @@ clash_sock() {
     return 1
 }
 
+# 本机代理端口(mixed-port,旧写法回退 port):从运行配置读,不写死 7897。
+# 系统代理是否还指向它由 watch_sysproxy_ok 判 —— 端口是机器设置,不是功能常量。
+clash_mixed_port() {
+    local cfg="$CLASH_DIR/clash-verge.yaml" p=""
+    [ -f "$cfg" ] || return 1
+    p=$(sed -n 's/^mixed-port:[[:space:]]*//p' "$cfg" | tr -d '"' | head -1)
+    [ -n "$p" ] || p=$(sed -n 's/^port:[[:space:]]*//p' "$cfg" | tr -d '"' | head -1)
+    case "$p" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s\n' "$p"
+}
+
 # 从运行中的内核规则反查代理组名:置顶规则的第一条就是我们的域名,它的 proxy 字段
 # 就是组名。这样不用另存一份域名清单,也不会和实际生效的规则脱节。
 detect_proxy_group() {
@@ -2837,8 +2848,18 @@ load_check_config() {
 check_disabled() { case ",$CHECKS_DISABLED," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
 # 用户把某个可选项升成了硬性基线:失败要拦启动,不只是提示。
 check_strict() { case ",${CHECKS_STRICT:-}," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
-optional_failure() {
+# 探测项失败(可选项:生态可达性 / DNS / WebRTC / 客户端语言 / 纯净度…)。
+# 对启动门禁它照旧算失败(除非用户勾了容忍可选项);对运行期守护(watch)只算证据:
+# check 把这些条目写进 CLAUDE_SWITCHER_PROBE_FAILS 指向的文件,守护只在「整轮失败
+# 全是探测项」时不熔断 —— 保护层实测(watch_guard_layer)仍然每一轮都在判。
+# 单一事实来源在这里:watch 不靠猜失败文案的前缀来分类。
+probefails=""
+probe_failure() {
+    probefails="${probefails:-};$1"
     [ "$ALLOW_OPTIONAL_FAILURES" = "1" ] || fails="$fails;$1"
+}
+optional_failure() {
+    probe_failure "$1"
 }
 optional_result() {
     local name="$1" state="$2" detail="${3:-}"
@@ -4497,18 +4518,42 @@ probe_egress() {
     PROBE_STATUS="ok"; return 0
 }
 
-# 生态可达性探测:两个站点互不依赖,也不依赖出口 IP,所以可以和出口采样同时发,
-# 最后再取结果。串行时这段白占 1.3 秒多,而它本来可以完全藏在采样窗口里。
-# 结果写成两行:「状态码:首包秒」。取不到就是 000。
+# 生态可达性探测:两个站点互不依赖,也不依赖出口 IP,所以并发发出去,最后再取结果。
+# 结果写成两行:「状态码:首包秒」——第一行 claude.ai,第二行 api.anthropic.com;
+# 取不到就是 000。
+#
+# 拿 000 必须重试一次:2026-12-16 04:27 本机过载时 claude.ai 单条 000(同时
+# api.anthropic.com 回了 401 —— 不带凭据的 /v1/models 本来就是 401,那是「可达」),
+# 旧判据「任一 000 即不可达」把正在跑的会话熔断了。重试的第一次上限 8s、
+# 重试上限 5s;两条并发跑,所以最坏 8+1+5=14s,比原来串行 8+8 还短。
+ECOLOGY_TIMEOUT="${ECOLOGY_TIMEOUT:-8}"              # 单次上限(秒)
+ECOLOGY_RETRY_GAP="${ECOLOGY_RETRY_GAP:-1}"          # 000 之后隔多久重试(秒)
+ECOLOGY_RETRY_TIMEOUT="${ECOLOGY_RETRY_TIMEOUT:-5}"  # 重试上限(秒)
 ECOLOGY_FILE=""; ECOLOGY_PID=""
+ecology_probe_one() {
+    local url="$1" out
+    out=$(curl -s --max-time "${ECOLOGY_TIMEOUT:-8}" -o /dev/null \
+          -w '%{http_code}:%{time_starttransfer}' "$url" 2>/dev/null)
+    case "${out%%:*}" in
+        ''|000)
+            sleep "${ECOLOGY_RETRY_GAP:-1}"
+            out=$(curl -s --max-time "${ECOLOGY_RETRY_TIMEOUT:-5}" -o /dev/null \
+                  -w '%{http_code}:%{time_starttransfer}' "$url" 2>/dev/null) ;;
+    esac
+    printf '%s\n' "${out:-000:0}"
+}
 ecology_probe_start() {
     ECOLOGY_FILE="${TMPDIR:-/tmp}/claude-eco-$$"
     (
-        curl -s --max-time 8 -o /dev/null -w '%{http_code}:%{time_starttransfer}' https://claude.ai/ 2>/dev/null
-        printf '\n'
-        curl -s --max-time 8 -o /dev/null -w '%{http_code}:%{time_starttransfer}' https://api.anthropic.com/v1/models 2>/dev/null
-        printf '\n'
-    ) >"$ECOLOGY_FILE" 2>/dev/null &
+        ecology_probe_one https://claude.ai/ > "$ECOLOGY_FILE.1" 2>/dev/null &
+        p1=$!
+        ecology_probe_one https://api.anthropic.com/v1/models > "$ECOLOGY_FILE.2" 2>/dev/null &
+        p2=$!
+        wait "$p1" 2>/dev/null
+        wait "$p2" 2>/dev/null
+        cat "$ECOLOGY_FILE.1" "$ECOLOGY_FILE.2" > "$ECOLOGY_FILE" 2>/dev/null
+        rm -f "$ECOLOGY_FILE.1" "$ECOLOGY_FILE.2"
+    ) &
     ECOLOGY_PID=$!
 }
 ecology_probe_read() {
@@ -4522,7 +4567,7 @@ ecology_probe_read() {
 }
 ecology_probe_discard() {
     [ -n "${ECOLOGY_PID:-}" ] && wait "$ECOLOGY_PID" 2>/dev/null
-    [ -n "${ECOLOGY_FILE:-}" ] && rm -f "$ECOLOGY_FILE"
+    [ -n "${ECOLOGY_FILE:-}" ] && rm -f "$ECOLOGY_FILE" "$ECOLOGY_FILE.1" "$ECOLOGY_FILE.2"
     ECOLOGY_FILE=""; ECOLOGY_PID=""
 }
 
@@ -4542,6 +4587,7 @@ ipv6_on_services() {
 check() {
     load_check_config || { echo "FAIL:检查配置无效，请恢复默认设置"; return 1; }
     fails=""
+    probefails=""
     # 生态探测不依赖出口 IP,先发出去;出口采样串行跑在它前面的这 2 秒,
     # 正好把它的往返吃掉。
     check_disabled "生态可达性" || ecology_probe_start
@@ -4666,10 +4712,16 @@ check() {
     if ! check_disabled "生态可达性"; then
         ecology_probe_read
         r1=${ECO_CODE1%%:*}; r2=${ECO_CODE2%%:*}
-        if [ "$r1" = "000" ] || [ "$r2" = "000" ]; then
+        # 联合判定:两条探测「任一可达」就算生态可达。api 不带凭据回 401 本来就是
+        # 正常应答;claude.ai 单条 000 只说明那一路探测没回来(已重试一次)。
+        # 两条都是 000 才是确认的不可达。2026-12-16 04:27 的 `000/401` 就是被旧
+        # 判据(任一 000 即失败)误判成不可达,把正在跑的会话熔断了。
+        if [ "$r1" = "000" ] && [ "$r2" = "000" ]; then
             # 用户把它设成安全基线时,这项失败和「代理没开」同级 —— 拦启动。
+            # 但它仍是探测项:运行期守护只把它当证据(见 probe_failure)。
             if check_strict "生态可达性"; then
                 fails="$fails;Anthropic生态不可达($r1/$r2)"
+                probefails="${probefails:-};Anthropic生态不可达($r1/$r2)"
             else
                 optional_failure "Anthropic生态不可达($r1/$r2)"
             fi
@@ -4696,6 +4748,16 @@ check() {
         stale*) fc="fail-closed证据已过期(跑 drill 复验)" ;;
         *) fc="fail-closed未验证(跑 drill 验证代理断开不会直连)" ;;
     esac
+
+    # 守护(watch)要区分「硬失败」和「探测项失败」:后者只作证据,不熔断。
+    # 由 check 自己把探测项条目写出去,单一事实来源;没设这个变量就是普通检查。
+    if [ -n "${CLAUDE_SWITCHER_PROBE_FAILS:-}" ]; then
+        if [ -n "${probefails#;}" ]; then
+            printf '%s\n' "${probefails#;}" | tr ';' '\n' > "$CLAUDE_SWITCHER_PROBE_FAILS" 2>/dev/null || true
+        else
+            : > "$CLAUDE_SWITCHER_PROBE_FAILS" 2>/dev/null || true
+        fi
+    fi
 
     if [ -n "$fails" ]; then
         echo "FAIL:${fails#;}"
@@ -5327,7 +5389,8 @@ checkdetail() {
                     && mv "$BASE/rtt.log.tmp" "$BASE/rtt.log" 2>/dev/null
             fi
         fi
-        if [ "$c1" != "000" ] && [ "$c2" != "000" ]; then
+        # 与 check 同一口径:两条探测任一可达就算可达(api 的 401 本来就是正常应答)。
+        if [ "$c1" != "000" ] || [ "$c2" != "000" ]; then
             optional_result "生态可达性" ok "$detail"
         elif check_strict "生态可达性"; then
             # 设成安全基线时不接受「非关键失败」降级:说拦就拦。
@@ -8374,51 +8437,51 @@ DEFAULT_PROBE_URL="https://www.gstatic.com/generate_204"
 NODE_HEALTH_DEAD_AFTER="${NODE_HEALTH_DEAD_AFTER:-2}"
 
 # ---- 熔断判据(守护 loop) ----
-# 出口探测走两条互相独立的腿:
-#   1) curl 经系统代理 127.0.0.1:<port> —— 测的正是 Claude 自己走路的那条;
-#   2) 内核 /proxies/<出口>/delay —— 内核自己连节点,不经系统代理。
-# 只留第 1 条时,Verge 刷 /system-proxy 的那条 PUT 超时(2s)就会让探测拿不到
-# ip,而 TUN 与节点都还活着:实测今天 5 次熔断里 3 次是这条,全是误杀。
-# 所以第 1 条失败后必须再问第 2 条,两条都断才算断。
+# 判据分两层,别再混:
+#   · 保护层(权威,watch_guard_layer):内核侧还能不能把流量从固定出口送出去 ——
+#     内核实测固定节点可达、TUN 网卡在线、系统代理仍指向本机代理端口、now 链仍钉在
+#     固定节点、置顶规则还在。这些不依赖会被本机负载饿死的用户态 curl/系统 DNS。
+#   · 证据层(采样,watch_cycle):经系统代理/隧道采一次出口 IP(最多三次)。
+#     采到 IP 就比基线;采不到只说明「这次没采到」,交给保护层判,不单独熔断。
 #
-# **判据不跟上游的节奏走**。用户原话:「Claude 封号是瞬时的」。代理组的
-# 自愈窗口(interval 30s × max-failed-times 3 = 90s)是上游愿意把请求押在
-# 一条坏路上的时长,不是我们的安全线;把熔断窗口对齐到它,等于用代理的
-# 节奏替用户承担封号风险。所以这里反过来:**确认得越快越停**,靠
-# 「快速复检 + 双通道」压掉误杀,而不是靠「多等几轮」。
-WATCH_PROBE_TIMEOUT="${WATCH_PROBE_TIMEOUT:-10}"   # 系统代理那条腿的首次上限(秒)
+# 为什么翻案(2026-12-16):03:34~03:44 本机 load 130~380、swap 用满,用户态 curl
+# 三次全超时(rc=28),同一瞬间内核侧实测 269/627ms 可达、出口一直是 66.17.65.38;
+# 04:27 又是 claude.ai 单条生态探测 000(同时 api 回了 401 = 可达)把正在跑的会话
+# 熔断了。**安全判定不能建在会被饿死的探针上** —— 那是探针没答上来,不是出口断了。
+#
+# 只有保护层确认失效才熔断(继续保留「立刻停客户端」):
+#   · 内核 API / 固定节点经内核两轮实测都不通 → 停;
+#   · TUN 网卡不在线、系统代理没指向本机端口 → 停;
+#   · now 链不再钉在固定节点(叶子变成 DIRECT/REJECT,或 server 与基线不一致) → 停;
+#   · 置顶规则失效(内核重启、订阅更新冲掉) → 停;
+#   · 采到出口 IP 且与基线不同 → 停(这条在 watch_cycle 里判,不重试)。
+# 「单次即判」与「两轮确认」怎么分:本地读得到的状态(TUN/系统代理/链路/规则)是
+# 确定事实,一次不满足就是失效;内核 API 自己也会偶发超时(实测 3 次里 1 次 5 秒
+# 504),所以它要隔 2 秒再测一轮,两轮都不通才判死。
+#
+# **判据不跟上游的节奏走**。用户原话:「Claude 封号是瞬时的」。代理组的自愈窗口
+# (interval 30s × max-failed-times 3 = 90s)是上游愿意把请求押在坏路上的时长,
+# 不是我们的安全线。所以确认得越快越停,靠保护层实测压掉误杀,不靠多等几轮。
+WATCH_PROBE_TIMEOUT="${WATCH_PROBE_TIMEOUT:-10}"   # 出口采样(证据层)的首次上限(秒)
 WATCH_PROBE_RETRY_TIMEOUT="${WATCH_PROBE_RETRY_TIMEOUT:-6}"   # 复检上限(秒):只用来兜慢节点
 WATCH_CONFIRM_GAP="${WATCH_CONFIRM_GAP:-1}"        # 复检前的间隔(秒)
 # 第三探的间隔(秒)。2026-12-14 实测失败形态是 `curl:35/35(TLS 握手失败)`:
 # 两探只隔 1 秒,会一起落进同一个 1~2 秒的 TLS 微窗口(紧接着 2 秒间隔连测 12 次全通)。
 # 多等 3 秒专门挡这种自愈窗口 —— 不是把判据放宽到上游的 90 秒节奏,只多 3 秒。
 WATCH_CONFIRM_GAP2="${WATCH_CONFIRM_GAP2:-3}"
-# 出口节点是链式节点(固定 IP + dialer-proxy),要建完第一跳才回包。实测同一个
-# 出口连测:超时给 2.5s 时 8 次里 7 次失败、给 4s 时 6 次里 1 次失败、给 6s 时
-# 6 次全通(节点延迟始终 240~285ms)。**这不是节点抖动,是建链开销** ——
-# 超时给小了,「内核通道」自己就成了假失败源。
+# 固定节点经内核实测的单次上限。节点是链式节点(固定 IP + dialer-proxy),要建完
+# 第一跳才回包。实测同一个出口连测:超时给 2.5s 时 8 次里 7 次失败、给 4s 时
+# 6 次里 1 次失败、给 6s 时 6 次全通(节点延迟始终 240~285ms)。**这不是节点抖动,
+# 是建链开销** —— 超时给小了,内核腿自己就成了假失败源。
 WATCH_EXIT_TIMEOUT_MS="${WATCH_EXIT_TIMEOUT_MS:-6000}"
-# 内核通道失败后再补一刀(短超时)。两刀都不回包才认定这一轮断了:
-# 单次 6s 的假失败率实测约 0/6,但它是唯一会立刻关掉用户会话的判据,值得多花 3 秒。
-WATCH_EXIT_RETRY_MS="${WATCH_EXIT_RETRY_MS:-3000}"
-# 连失几轮才熔断。**默认 1**:一轮走到这里已经是「系统代理三次 + 内核两刀」
-# 五次探测全空,这就是确认过的断,不需要再等 —— 等待期间 Claude 仍在拿坏路发请求。
+# 内核腿两轮确认之间的间隔(秒)。内核 API 自己也会偶发超时(2026-12-16 实测
+# 3 次里 1 次 5 秒 504):单次失败不算数,隔 2 秒再测一轮,两轮都不通才判死。
+WATCH_GUARD_GAP="${WATCH_GUARD_GAP:-2}"
+# 置顶规则校验失败后的重试间隔(秒)。同上,给偶发的接口超时一次机会。
+WATCH_RULES_RETRY_GAP="${WATCH_RULES_RETRY_GAP:-1}"
+# 连失几轮才熔断。**默认 1**:走到这里已经是保护层确认过的失效(两轮内核实测或
+# 确定性的本地状态),不需要再等 —— 等待期间 Claude 仍在拿坏路发请求。
 WATCH_MISS_LIMIT="${WATCH_MISS_LIMIT:-1}"
-# 判「断」之前先问 Claude 自己的两条通道(同一条系统代理腿、同样的 HTTPS,
-# 只是目标换成 Claude 真正在连的地址)。为什么要这一问:
-# 2026-12-14 12 分钟对照里,cloudflare trace 的 TLS 握手成段失败(rc=35)时,
-# 同一瞬间经同一出口的 apple 与明文 HTTP 都通;另一段里 api.anthropic.com
-# 6s 超时,而 trace 与 bridge 都通。**「某一条探测目标抖了」和「出口断了」
-# 是两件事**:拿一个跟 Claude 无关的目标当唯一判据,误熔断掉的是用户正在用的
-# 会话 —— 这正是用户 12-14 骂的那件事(「我他妈在跑 Claude 的时候你乱动网络」)。
-# 这不是给内核那条腿豁免(那条是另一条通道、另一种传输),这里走的仍是同一条
-# 系统代理腿;判据从「一个无关目标」换成「Claude 的两条真实通道」。三次全空 +
-# Claude 两条通道都连不上,才叫确认过的断。WATCH_MISS_LIMIT 仍是 1。
-WATCH_CLAUDE_PROBE="${WATCH_CLAUDE_PROBE:-1}"
-WATCH_CLAUDE_TIMEOUT="${WATCH_CLAUDE_TIMEOUT:-6}"
-# 只握手,不碰业务接口:两个地址都不带凭据,GET 一次拿到 4xx 也算通 ——
-# 我们要的只是「TCP+TLS 建得起来」。任一条通就算出口通(它们各自的抖动不同步)。
-WATCH_CLAUDE_URLS="${WATCH_CLAUDE_URLS:-https://bridge.claudeusercontent.com https://api.anthropic.com}"
 
 node_health_due() {
     local ts now
@@ -8481,6 +8544,66 @@ try:
                 sys.exit(0)
 except OSError:
     sys.exit(1)
+sys.exit(1)
+PYEOF
+}
+
+# 某个节点在运行配置里的 server 地址。只读 proxies: 段,按条目解析;
+# 找不到(不是配置里的节点,例如内置的 DIRECT)返回非零。
+# 用来给「出口还是不是那个固定节点」做基线比对 —— 地址本身不写进代码。
+node_server() {
+    local want="${1:-}" cfg="$CLASH_DIR/clash-verge.yaml"
+    [ -n "$want" ] && [ -f "$cfg" ] || return 1
+    "${CLAUDE_SWITCHER_PYTHON:-python3}" - "$cfg" "$want" <<'PYEOF'
+import re
+import sys
+
+path, want = sys.argv[1], sys.argv[2]
+
+
+def unquote(val):
+    val = val.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+        val = val[1:-1]
+    return re.sub(r"\\U([0-9A-Fa-f]{8})|\\u([0-9A-Fa-f]{4})",
+                  lambda m: chr(int(m.group(1) or m.group(2), 16)), val)
+
+
+try:
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        lines = fh.readlines()
+except OSError:
+    sys.exit(1)
+
+inside = False
+cur_name = None
+cur_server = None
+for raw in lines:
+    if re.match(r"^proxies:\s*$", raw):
+        inside = True
+        continue
+    if not inside:
+        continue
+    if re.match(r"^[A-Za-z-]+:", raw):
+        break
+    if raw.startswith("- "):
+        if cur_name == want and cur_server:
+            print(cur_server)
+            sys.exit(0)
+        cur_name = None
+        cur_server = None
+        raw = "  " + raw[2:]
+    m = re.match(r"^\s+name:\s*(.+?)\s*$", raw)
+    if m:
+        cur_name = unquote(m.group(1))
+        continue
+    m = re.match(r"^\s+server:\s*(.+?)\s*$", raw)
+    if m:
+        cur_server = unquote(m.group(1))
+        continue
+if cur_name == want and cur_server:
+    print(cur_server)
+    sys.exit(0)
 sys.exit(1)
 PYEOF
 }
@@ -8778,12 +8901,50 @@ PYEOF
     watch_incident "节点巡检:$(sed -n 's/^结论=//p' "$NODE_HEALTH_FILE" 2>/dev/null | head -1)" "节点巡检"
 }
 
-# 内核通道确认:让内核自己连当前出口,不经过系统代理。
+# 沿 now 从 env.json 锁定的代理组走到最深叶子,打印叶子节点名。
+# 叶子才是真正押上出口 IP 的那一跳(带 dialer-proxy 的固定 IP 节点);组只是选路。
+# 内核接口不可用 / 链路断 / 循环引用时不打印并返回非零。
+watch_exit_leaf() {
+    local sock
+    [ "${PROXY_MODE:-}" = "clash-verge" ] || return 1
+    sock=$(clash_sock 2>/dev/null) || return 1
+    "${CLAUDE_SWITCHER_PYTHON:-python3}" - "$sock" "${PROXY_GROUP:-}" <<'PYEOF'
+import json, subprocess, sys
+
+sock, group = sys.argv[1], sys.argv[2]
+GROUP_TYPES = {"Selector", "Fallback", "URLTest", "LoadBalance", "Relay"}
+if not group:
+    sys.exit(1)
+try:
+    r = subprocess.run(["curl", "-s", "--max-time", "8", "--unix-socket", sock,
+                        "http://localhost/proxies"], capture_output=True, text=True)
+    proxies = (json.loads(r.stdout or "{}") or {}).get("proxies") or {}
+except Exception:
+    sys.exit(1)
+if group not in proxies:
+    sys.exit(1)
+name, seen = group, set()
+while True:
+    item = proxies.get(name) or {}
+    if (item.get("type") or "") not in GROUP_TYPES:
+        break
+    nxt = item.get("now") or ""
+    if not nxt or nxt == name or nxt in seen:
+        sys.exit(1)
+    seen.add(name)
+    name = nxt
+if not name:
+    sys.exit(1)
+print(name)
+PYEOF
+}
+
+# 内核通道确认:让内核自己连固定出口,不经过系统代理。
 # 成功时打印延迟(毫秒),失败时不打印任何东西并返回非零。
-# 只测「当前真正控路的那个叶子」:出口是 env.json 锁定组的 now 沿链路走到最深一层,
-# 每多测一个候选就多一次建链,而这里要的只是「路还通不通」这一个布尔。
+# 只测「now 链最深的那个叶子」:不枚举候选 —— 枚举会建 N 条连接,
+# 巡检自己曾把内核压出 20 个假超时。
 watch_exit_alive() {
-    local sock probe out tmo="${1:-${WATCH_EXIT_TIMEOUT_MS:-6000}}"
+    local sock probe leaf out tmo="${1:-${WATCH_EXIT_TIMEOUT_MS:-6000}}"
     [ "${PROXY_MODE:-}" = "clash-verge" ] || return 1
     sock=$(clash_sock 2>/dev/null) || return 1
     [ -n "$sock" ] || return 1
@@ -8792,53 +8953,28 @@ watch_exit_alive() {
     # 而「哪个地址算健康」是订阅的事,不是代码的事。真拿不到就判这条腿不可用。
     probe="${probe:-${DEFAULT_PROBE_URL:-}}"
     [ -n "$probe" ] || return 1
-    out=$("${CLAUDE_SWITCHER_PYTHON:-python3}" - "$sock" "${PROXY_GROUP:-}" \
-          "$probe" "$tmo" <<'PYEOF'
-import json, sys, urllib.parse, subprocess
+    leaf=$(watch_exit_leaf 2>/dev/null) || return 1
+    # DIRECT/REJECT 不是代理:测速就算能回包也不能算「出口活着」。
+    case "$leaf" in
+        ''|DIRECT|REJECT|REJECT-DROP|PASS|COMPATIBLE|GLOBAL) return 1 ;;
+    esac
+    out=$("${CLAUDE_SWITCHER_PYTHON:-python3}" - "$sock" "$leaf" "$probe" "$tmo" <<'PYEOF'
+import json, subprocess, sys, urllib.parse
 
-sock, group, URL, tmo = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
-GROUP_TYPES = {"Selector", "Fallback", "URLTest", "LoadBalance", "Relay"}
-
-
-def api(path, t=8):
-    try:
-        r = subprocess.run(["curl", "-s", "--max-time", str(t), "--unix-socket", sock,
-                            "http://localhost" + path], capture_output=True, text=True)
-        return r.stdout or ""
-    except Exception:
-        return ""
-
-
-if not group:
-    sys.exit(1)
-try:
-    proxies = (json.loads(api("/proxies") or "{}") or {}).get("proxies") or {}
-except Exception:
-    sys.exit(1)
-if group not in proxies:
-    sys.exit(1)
-
-# 沿 now 走到最深的叶子。组本身不是出口,它只是选路;
-# 带 dialer-proxy 的叶子(固定 IP 节点)才是真正押上 IP 的那一跳。
-name, seen = group, set()
-while True:
-    item = proxies.get(name) or {}
-    if (item.get("type") or "") not in GROUP_TYPES:
-        break
-    nxt = item.get("now") or ""
-    if not nxt or nxt in seen:
-        name = ""
-        break
-    seen.add(name)
-    name = nxt
-if not name:
-    sys.exit(1)
-
+sock, name, URL, tmo = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 Q = urllib.parse.quote(URL, safe="")
-# 一调用只测一次;「再补一刀」由 shell 侧用更短的超时再叫一次(见 watch_cycle),
-# 不是为了省事 —— 这里一次就要 3~4.5 秒建链,循环放在 python 里会看不见耗时。
-body = api("/proxies/%s/delay?url=%s&timeout=%d"
-           % (urllib.parse.quote(name, safe=""), Q, tmo), t=max(8, tmo // 1000 + 6))
+# 一调用只测一次;「再补一轮」由 watch_guard_layer 用同样的超时隔 WATCH_GUARD_GAP
+# 再叫一次 —— 不是为了省事:一次就要 3~4.5 秒建链,循环放在 python 里会看不见耗时。
+try:
+    r = subprocess.run(
+        ["curl", "-s", "--max-time", str(max(8, tmo // 1000 + 6)),
+         "--unix-socket", sock,
+         "http://localhost/proxies/%s/delay?url=%s&timeout=%d"
+         % (urllib.parse.quote(name, safe=""), Q, tmo)],
+        capture_output=True, text=True)
+    body = r.stdout or ""
+except Exception:
+    body = ""
 try:
     delay = json.loads(body).get("delay")
 except Exception:
@@ -8871,14 +9007,98 @@ watch_probe_ip() {
 }
 
 # curl 退出码 → 可读短语。只翻译常见的几个,其余原样带数字:
-# Claude 自己的通道能不能建起来。只做 TLS 握手(GET 到 4xx 也算通)——
-# 判「出口断没断」要看 Claude 真正在连的地址,不是某个测速目标。
-watch_probe_claude() {
-    local tmo="${1:-6}" u
-    for u in ${WATCH_CLAUDE_URLS:-}; do
-        curl -s -o /dev/null --max-time "$tmo" "$u" 2>/dev/null && return 0
-    done
-    return 1
+# 系统代理是否仍指着本机代理端口:HTTP 与 HTTPS 都要开、都指 127.0.0.1:<mixed-port>。
+# 不只看「开没开」:指到别的端口(另一个客户端 / 残留设置)时,Claude 的流量走的是
+# 别人的出口 —— 那和关掉一样,都算保护层失效。端口从运行配置读(clash_mixed_port),
+# 不写死 7897。scutil 是本地读取,负载再高也答得出来。
+watch_sysproxy_ok() {
+    local port out
+    port=$(clash_mixed_port) || return 1
+    out=$(scutil --proxy 2>/dev/null) || return 1
+    printf '%s\n' "$out" | awk -v port="$port" '
+        $1 == "HTTPEnable"  { he = $3 }
+        $1 == "HTTPProxy"   { hp = $3 }
+        $1 == "HTTPPort"    { hpo = $3 }
+        $1 == "HTTPSEnable" { hse = $3 }
+        $1 == "HTTPSProxy"  { hsp = $3 }
+        $1 == "HTTPSPort"   { hspo = $3 }
+        END {
+            loop = (hp == "127.0.0.1" || hp == "localhost") &&
+                   (hsp == "127.0.0.1" || hsp == "localhost")
+            ok = (he == 1 && hse == 1 && loop && hpo == port && hspo == port)
+            exit !ok
+        }
+    '
+}
+
+# 出口链路是否仍钉在固定节点上。三个结局:
+#   0 = 是:now 链的叶子是真实代理,且它在运行配置里的 server 与基线一致
+#   1 = 漂了:叶子变成 DIRECT/REJECT,或 server 与基线不一致(出口 IP 不再固定)
+#   2 = 读不到:内核接口没答 / 配置里找不到该节点 —— 交给内核实测去判,不在这里定罪
+# 基线在第一次读到时从配置记下(WATCH_EXIT_SERVER),代码里不写死任何地址。
+watch_chain_fixed() {
+    local leaf server
+    leaf=$(watch_exit_leaf 2>/dev/null) || return 2
+    [ -n "$leaf" ] || return 2
+    case "$leaf" in
+        DIRECT|REJECT|REJECT-DROP|PASS|COMPATIBLE|GLOBAL) return 1 ;;
+    esac
+    server=$(node_server "$leaf" 2>/dev/null) || return 2
+    [ -n "$server" ] || return 2
+    if [ -z "${WATCH_EXIT_SERVER:-}" ]; then
+        WATCH_EXIT_SERVER="$server"
+        return 0
+    fi
+    [ "$server" = "$WATCH_EXIT_SERVER" ] || return 1
+    return 0
+}
+
+# 置顶规则还在不在内核里。内核重启、订阅更新、客户端关过全局脚本都会冲掉它;
+# 规则没覆盖的新域名会落到兜底组,出口就不再是固定 IP 了。
+# 内核接口偶发超时不该一次就判死:失败后隔一下再验一次。
+watch_rules_ok() {
+    clash_rules verify >/dev/null 2>&1 && return 0
+    sleep "${WATCH_RULES_RETRY_GAP:-1}"
+    clash_rules verify >/dev/null 2>&1
+}
+
+# 保护层实测:熔断的权威判据。返回 0 = 保护层完好;2 = 确认失效(原因写 WATCH_GUARD_REASON)。
+# 这里不碰用户态 curl / 系统 DNS / trustd —— 那些在本机过载时会被饿死(2026-12-16)。
+watch_guard_layer() {
+    local kd
+    WATCH_GUARD_REASON=""; WATCH_GUARD_MS=""
+    # 别的客户端没有 mihomo 控制接口:没有内核侧信号可用,维持原语义(采样三探全空即判断)。
+    if [ "${PROXY_MODE:-}" != "clash-verge" ]; then
+        WATCH_GUARD_REASON="Clash 接口不可用"; return 2
+    fi
+    # 1) 本地状态:TUN 网卡 + 系统代理指向本机端口。纯本地读取,不受负载影响;
+    #    任何一条不满足 = 流量可能绕过固定出口 → 单次即判,不等。
+    tun_up || { WATCH_GUARD_REASON="TUN 网卡不在线"; return 2; }
+    if ! watch_sysproxy_ok; then
+        WATCH_GUARD_REASON="系统代理没指向 Clash 端口"; return 2
+    fi
+    # 2) 链路漂移:now 不再指向固定节点(叶子变成 DIRECT/REJECT,或 server 变了)。
+    watch_chain_fixed
+    case $? in
+        1) WATCH_GUARD_REASON="出口链路不再指向固定节点"; return 2 ;;
+    esac
+    # 3) 固定节点经内核实测。内核 API 自己也会偶发超时(实测 3 次里 1 次 5 秒 504):
+    #    单次失败不算数,隔 2 秒再测一轮,两轮都不通才判死。
+    kd=$(watch_exit_alive "${WATCH_EXIT_TIMEOUT_MS:-6000}")
+    if [ -z "$kd" ]; then
+        sleep "${WATCH_GUARD_GAP:-2}"
+        kd=$(watch_exit_alive "${WATCH_EXIT_TIMEOUT_MS:-6000}")
+        if [ -z "$kd" ]; then
+            WATCH_GUARD_REASON="Clash 内核也连不上"; return 2
+        fi
+        watch_log "内核通道第一轮失败,第二轮恢复(${kd}ms) —— 不计失败"
+    fi
+    # 4) 置顶规则还在内核里。
+    if ! watch_rules_ok; then
+        WATCH_GUARD_REASON="规则置顶失效"; return 2
+    fi
+    WATCH_GUARD_MS="$kd"
+    return 0
 }
 
 # 编一个不认识的解释,比留数字更糟。
@@ -8939,33 +9159,25 @@ watch_curl_plain() {
 }
 
 watch_cycle() {
-    local ip key kd rc1=0 rc2=0 rc3=0 note="" plain=""
+    local ip key rc1=0 rc2=0 rc3=0 note="" plain=""
     WATCH_MISS_REASON=""
+    # —— 证据层:经系统代理/隧道采一次出口 IP(最多三次)。采到 IP 就比基线;
+    # 三次全空不再直接熔断 —— 交给保护层实测判(2026-12-16 两次过载误杀)。
     ip=$(watch_probe_ip "${WATCH_PROBE_TIMEOUT:-10}") || rc1=$?
     if [ -z "$ip" ]; then
         # 先快速复检一次再谈「断」。单次 curl 抖动(实测同一条腿 8/8 成功、
-        # 单次 1.4~2.7s,但慢节点会顶到 6s 以上)不该花钱去问内核 ——
-        # 复检只要 1~6 秒,而内核那条腿一确认就是 3~4.5 秒的建链开销。
+        # 单次 1.4~2.7s,但慢节点会顶到 6s 以上)不该拿去判死。
         sleep "${WATCH_CONFIRM_GAP:-1}"
         ip=$(watch_probe_ip "${WATCH_PROBE_RETRY_TIMEOUT:-6}") || rc2=$?
     fi
     if [ -z "$ip" ]; then
         # 第三探:隔 3 秒再问一次。2026-12-14 实测失败的形态是 `curl:35/35
         # (TLS 握手失败)` —— 两探相隔只有 1 秒,会一起落进同一个 1~2 秒的
-        # TLS 微窗口(随后 2 秒间隔连测 12 次全通),于是「自愈的抖动」被当成断,
-        # 直接熔断 + 撤掉守护。多等 3 秒能把这种窗口挡掉,又不至于把判据放宽到
-        # 上游 30s×3 的节奏(用户原话「封号是瞬时的」,这条线不能动)。
+        # TLS 微窗口(随后 2 秒间隔连测 12 次全通),于是「自愈的抖动」被当成断。
         sleep "${WATCH_CONFIRM_GAP2:-3}"
         ip=$(watch_probe_ip "${WATCH_PROBE_RETRY_TIMEOUT:-6}") || rc3=$?
     fi
     if [ -z "$ip" ]; then
-        # 三探全空 = 断。**不再拿内核通道豁免** —— Claude 桌面版自己就是走系统代理的
-        # (本机日志:`dialling wss://bridge.claudeusercontent.com through the system's
-        # https proxy`),那条腿断对 Claude 就是断。内核通道只用来把原因写清楚:
-        # 「内核还通、系统代理配置挂了」和「节点/内核也死了」是两种事故,处理方式不同。
-        # 2026-12-14 我在这一条上写了「内核可达→不计失败」,把真正的故障免掉了,
-        # 用户当场断了一次会话还没收到告警 —— 这个豁免不许加回来。
-        #
         # curl 的退出码跟着原因一起走:超时(28)和连不上本地端口(7)是两种事故,
         # 而原来的日志只写「两次失败」,等于把唯一的证据扔了。
         note="$(watch_curl_note "$rc1" "$rc2" "$rc3")"
@@ -8973,29 +9185,17 @@ watch_cycle() {
         # 进横幅/通知/清单的那半句不带 curl 数字（见 watch_curl_plain）。
         plain="$(watch_curl_plain "$rc1" "$rc2" "$rc3")"
         [ -n "$plain" ] || plain="连不上出口"
-        # 先问 Claude 自己的两条通道。它通 = 出口通,只是那个 trace 目标抖了 ——
-        # 这时熔断就是在掐用户正在用的会话。三次 trace 全空但 Claude 通道可达,
-        # 记一行日志、不计失败;IP 基线这一轮不更新(拿不到),下一轮/整轮 check 会补。
-        if [ "${WATCH_CLAUDE_PROBE:-1}" = "1" ] && watch_probe_claude "${WATCH_CLAUDE_TIMEOUT:-6}"; then
-            watch_log "trace 目标三次失败${note};Claude 通道可达 —— 出口没断,不计失败"
+        # 判据是保护层实测,不是这条用户态采样腿。
+        # 2026-12-16 03:34~03:44:本机 load 130~380 时采样三次全超时(rc=28),
+        # 同一瞬间内核侧 269/627ms 可达、出口一直是 66.17.65.38 —— 探针被饿死,
+        # 出口没断。所以采样失败时看保护层:完好 = 记证据不计失败;
+        # 保护层也失效才是真断(内核/TUN/系统代理/固定节点/规则,见 watch_guard_layer)。
+        if watch_guard_layer; then
+            watch_log "出口采样三次失败${note};保护层完好(内核可达 ${WATCH_GUARD_MS:-?}ms) —— 记证据,不计失败"
             return 0
         fi
-        if type watch_exit_alive >/dev/null 2>&1; then
-            kd=$(watch_exit_alive "${WATCH_EXIT_TIMEOUT_MS:-6000}")
-            [ -n "$kd" ] || kd=$(watch_exit_alive "${WATCH_EXIT_RETRY_MS:-3000}")
-            if [ -n "$kd" ]; then
-                # 说人话。Claude 走的就是系统代理，这条断了对 Claude 就是断；
-                # 而内核那条通道还通，说明出口节点本身没死，问题在本机代理设置
-                # 这一层（系统代理/TUN）。这两件事的处理方式完全不同。
-                WATCH_MISS_REASON="${plain}，但 Clash 内核可达 ${kd}ms（本机代理设置异常）"
-                watch_log "判定断:系统代理腿三次失败${note};内核通道可达(${kd}ms) —— 按严格口径仍计失败"
-                return 2
-            fi
-            WATCH_MISS_REASON="${plain}，Clash 内核也连不上"
-            watch_log "判定断:系统代理腿三次失败${note},内核通道也不可达"
-            return 2
-        fi
-        WATCH_MISS_REASON="${plain}，Clash 接口不可用"
+        WATCH_MISS_REASON="${plain}，${WATCH_GUARD_REASON}"
+        watch_log "判定断:出口采样三次失败${note};保护层失效:${WATCH_GUARD_REASON}"
         return 2
     fi
     key=$(ip_key "$ip")
@@ -9066,11 +9266,28 @@ watch_lock() {
     trap '[ "$(cut -f1 "$WATCH_PIDFILE" 2>/dev/null)" = "$$" ] && rm -f "$WATCH_PIDFILE"; exit 143' INT TERM
 }
 
+# 整轮 check 的失败原因是否只剩「探测项」(生态可达性 / DNS / WebRTC / 纯净度…)。
+# check 在 CLAUDE_SWITCHER_PROBE_FAILS 指向的文件里逐行写出它经 probe_failure 记下的
+# 条目 —— 单一事实来源在 check 自己,这里不去猜失败文案的前缀。
+# 没有这个文件 = 无从证明是探测项 → 按硬失败处理(返回非零),安全侧。
+watch_check_probe_only() {
+    local out="${1#FAIL:}" probefile="${2:-}" item hard=0
+    [ -n "$out" ] || return 1
+    [ -n "$probefile" ] && [ -f "$probefile" ] || return 1
+    local IFS=';'
+    for item in $out; do
+        [ -n "$item" ] || continue
+        grep -Fxq -- "$item" "$probefile" || hard=1
+    done
+    [ "$hard" -eq 0 ]
+}
+
 watch() {
-    local interval="${1:-10}" full_every="${2:-6}" n=0 miss=0 rc
+    local interval="${1:-10}" full_every="${2:-6}" n=0 miss=0 rc out probefile
     mkdir -p "$BASE"
     watch_lock
-    WATCH_K4=""; WATCH_K6=""; WATCH_STOP=""; WATCH_IP=""
+    WATCH_K4=""; WATCH_K6=""; WATCH_STOP=""; WATCH_IP=""; WATCH_EXIT_SERVER=""
+    WATCH_GUARD_REASON=""; WATCH_GUARD_MS=""; WATCH_MISS_REASON=""
     watch_log "watch 启动 interval=${interval}s full_every=${full_every} pid=$$"
     # 心跳。界面靠它判断「守护还活着」—— 心跳必须由脚本自己吐,不能靠界面
     # 自己循环,否则守护断了动画还在跳,那比没有动画更糟。
@@ -9102,21 +9319,38 @@ watch() {
             *) miss=0 ;;
         esac
         # 整轮:跑真正的门禁。任何一项不合格都停,而不是等它自己发现。
-        # 但先复检一次:一次 curl 抖动就杀进程,比漏判更让人受不了。
+        # 但先分清两件事:硬性项(内核/TUN/规则/出口 IP/时区/IPv6/保镖…)失败 → 停;
+        # 只有探测项失败(生态可达性/WebRTC/DNS/纯净度…)→ 只记证据,不熔断 ——
+        # 那些是被本机负载饿死的用户态探测,2026-12-16 04:27 的
+        # `Anthropic生态不可达(000/401)` 就是这么把会话掐了的。
+        # 硬失败也先复检一次:一次抖动就杀进程比漏判更让人受不了;
         # 出口变了不在此列 —— 那是 watch_cycle 当场判的,不重试。
         if [ "$n" -eq 1 ] || [ $((n % full_every)) -eq 0 ]; then
             # 整轮 check 是一次没有上限的等待(实测 8~25s),开始前先吐一次心跳,
             # 否则这一段就是「长得像死了」的那一段。
             echo "BEAT:$(date +%s)"
-            if ! out=$("${BASH:-/bin/bash}" "$0" check 2>&1); then
-                sleep 5
-                if ! out=$("${BASH:-/bin/bash}" "$0" check 2>&1); then
-                    WATCH_STOP="运行中检查未通过:${out#FAIL:}"
-                    stop_claude_now "$WATCH_STOP" "检查未通过"
-                    echo "STOP:$WATCH_STOP"
-                    return 3
+            probefile="$BASE/.watch-probe-fails"
+            rm -f "$probefile" 2>/dev/null
+            if ! out=$(CLAUDE_SWITCHER_PROBE_FAILS="$probefile" "${BASH:-/bin/bash}" "$0" check 2>&1); then
+                if watch_check_probe_only "$out" "$probefile"; then
+                    watch_log "整轮检查只有探测项未通过(记证据,不熔断):${out#FAIL:}"
+                else
+                    echo "BEAT:$(date +%s)"
+                    sleep 5
+                    rm -f "$probefile" 2>/dev/null
+                    if ! out=$(CLAUDE_SWITCHER_PROBE_FAILS="$probefile" "${BASH:-/bin/bash}" "$0" check 2>&1); then
+                        if watch_check_probe_only "$out" "$probefile"; then
+                            watch_log "整轮检查只有探测项未通过(复检,记证据,不熔断):${out#FAIL:}"
+                        else
+                            WATCH_STOP="运行中检查未通过:${out#FAIL:}"
+                            stop_claude_now "$WATCH_STOP" "检查未通过"
+                            echo "STOP:$WATCH_STOP"
+                            return 3
+                        fi
+                    else
+                        watch_log "整轮检查失败一次,复检通过,不处理:$out"
+                    fi
                 fi
-                watch_log "整轮检查失败一次,复检通过,不处理:$out"
             fi
         fi
         # 这一轮平安落地,再吐一次心跳。

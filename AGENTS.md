@@ -281,15 +281,23 @@ App 检查入口已改为 `checkdetail --json`：JSON 成功时按 `reportRowMap
 
 1. **基线只来自「放行那一刻」**。`watch_cycle` 第一轮采到的值即基线，之后每轮比对。App 侧只在 `passed` 之后 `startWatch()`，`refresh()` 开头 `stopWatch()`——拿上一轮的基线继续判，会在检查还没跑完时先按旧结论把 Claude 关掉。
 2. **v4/v6 分族记账，v6 只比 `/64` 前缀**。同一台机器在 v4 与 v6 之间来回切是代理正常行为，不是出口变化；v6 后缀轮换同理（隐私扩展地址天天换）。只有前缀变了才算换了网段。
-3. **一次失败不动手，但「确认过的断」立刻停**。整轮审计失败先 `sleep 5` 复检，仍失败才停；出口探测按下面的双通道跑完「系统代理 → 复检 → 内核 → 内核补刀」四次全空才算确认，`WATCH_MISS_LIMIT` 默认 **1**：**第一轮确认就熔断**。一次 curl 抖动就杀进程，比漏判更让人受不了——这条是用户原话，别改；但它说的是「不许拿一次抖动当断网」，不是「许你把窗口放宽到上游的节奏」。
+3. **一次失败不动手，但「确认过的断」立刻停**。整轮审计失败先 `sleep 5` 复检，仍失败才停——且只有失败项里**不止探测项**时才停（见 3.1 的 `CLAUDE_SWITCHER_PROBE_FAILS` 分类）。出口探测三次采样全空不再直接判死，交给保护层实测 `watch_guard_layer` 判（完好 = 记证据不计失败，失效才算确认）；采到 IP 但与基线不同则当场熔断、不重试。`WATCH_MISS_LIMIT` 默认 **1**：**第一轮确认就熔断**。一次 curl 抖动就杀进程，比漏判更让人受不了——这条是用户原话，别改；但它说的是「不许拿一次抖动当断网」，不是「许你把窗口放宽到上游的节奏」。
 
-3.1 **判据不跟上游节奏走；内核腿只解释原因，不豁免失败**（2026-12-14 用户原话：「Claude 封号是瞬时的」，直接否掉了把窗口对齐 `interval 30s × max-failed-times 3 = 90s` 的那一版）。代理组的自愈窗口是**上游愿意把请求押在坏路上多久**，不是我们的安全线。两条铁律：
+3.1 **判据分两层：保护层是权威，curl 采样只是证据**（2026-12-16 翻案，起因是两次过载误杀：03:34–03:44 本机 load 130–380、swap 用满，用户态 curl 三探全超时 `rc=28`，同一瞬间内核侧实测 269/627ms 可达、出口一直是 `66.17.65.38`；04:27 又是 `claude.ai` 单条生态探测 `000` 把正在跑的会话熔断，而同一时刻 `api.anthropic.com` 回了 `401` = 可达）。**安全判定不能建在会被本机负载饿死的用户态探针上**——那是探针没答上来，不是出口断了。两条铁律不变：**判据不跟上游的节奏走**（2026-12-14 用户原话「Claude 封号是瞬时的」，直接否掉了把窗口对齐 `interval 30s × max-failed-times 3 = 90s` 的那一版）；**确认即熔断**，`WATCH_MISS_LIMIT` 默认 **1**。
 
-   - **误杀靠把探测做准，不靠多等几轮**。一轮固定为：系统代理（10s）→ 隔 1s 复检（6s）→ 隔 3s 第三探（6s）→ 断。`WATCH_MISS_LIMIT` 默认 **1**，第一轮确认就熔断。第三探是 2026-12-14 加的一刀：实测失败形态是 `curl:35/35(TLS 握手失败)`，两探只隔 1 秒会同时落进同一个 1–2 秒的 TLS 微窗口（随后 2 秒间隔连测 12 次全通），加这一刀挡掉自愈抖动，代价是判定晚 3 秒。
-   - **内核通道说「可达」不许豁免**。v1.8.28 在这里 `return 0`，实测把真故障免掉了：Claude 桌面版自己就走系统代理（本机日志 `dialling wss://bridge.claudeusercontent.com through the system's https proxy`）。问内核**只为写清原因**——「代理配置/系统代理挂了」和「节点/内核也死了」处理方式不同，但两者都必须停。熔断文案要带上这个原因（`WATCH_MISS_REASON`），不能只写「代理可能已断」。
-   - 内核通道的超时必须给 6s：实测同一个出口 2.5s 超时时 8 次里 7 次失败、4s 时 6 次里 1 次、6s 时 6 次全通（节点延迟始终 240~285ms）——**那是建链开销，不是节点抖动**。
-   - **「断」按 Claude 的通道判，不按测速目标判**（2026-12-14 实测）。三探全空之后、问内核之前，先用 `watch_probe_claude` 打 Claude 自己那两条地址（`bridge.claudeusercontent.com`、`api.anthropic.com`，默认 6s，任一条能完成 TLS 握手就算通）：通了就 `return 0`、只记日志，**不熔断**。依据是 12 分钟对照：`cloudflare.cdn-cgi/trace` 的 TLS 握手成段失败（`rc=35`）时，同一瞬间经同一出口的 apple 与明文 HTTP 都通；另一段里 `api.anthropic.com` 6s 超时（`rc=28`）而 trace 与 bridge 都通。每个目标各有各的抖动，把单一测速目标当唯一判据，熔断掐掉的是用户正在用的会话。注意这一问**不是** 3.1 里禁掉的那个内核豁免：它不走 `/proxies/.../delay`、不走 unix socket、不是明文 HTTP，仍是同一条系统代理腿上的 HTTPS，只是目标换成了 Claude 真正在连的地址。`WATCH_MISS_LIMIT` 仍是 1，三次 trace + 两条 Claude 通道全空才停。
-   - 判据参数（`WATCH_PROBE_TIMEOUT` / `WATCH_PROBE_RETRY_TIMEOUT` / `WATCH_CONFIRM_GAP` / `WATCH_CONFIRM_GAP2` / `WATCH_EXIT_TIMEOUT_MS` / `WATCH_EXIT_RETRY_MS` / `WATCH_MISS_LIMIT`）只放在脚本头部判据区并带 `:-` 兜底。
+   - **保护层**（`watch_guard_layer`，权威判据）按顺序实测五件本地事实，任何一件不满足就是失效，原因写进 `WATCH_GUARD_REASON`（人话，直接进熔断文案）：
+     ① TUN 网卡在线（`tun_up`）；
+     ② 系统代理指向本机 mixed-port（`watch_sysproxy_ok` 解析 `scutil --proxy`；端口由 `clash_mixed_port` 从 `clash-verge.yaml` 的 `mixed-port:`（回落 `port:`）读，**不写死 7897**）；
+     ③ `now` 链最深叶子仍钉在固定节点（`watch_chain_fixed`：叶子不能是 `DIRECT`/`REJECT`/`REJECT-DROP`/`PASS`/`COMPATIBLE`/`GLOBAL`，且 `node_server` 解析出的 `server` 与基线 `WATCH_EXIT_SERVER` 一致；第一次读到就记基线）；
+     ④ 固定节点经内核 `/proxies/<leaf>/delay` 实测可达（`watch_exit_alive`，`WATCH_EXIT_TIMEOUT_MS=6000`；**隔 `WATCH_GUARD_GAP` 秒实测两轮**，因为内核 API 自己也会偶发 5 秒 504（实测 3 次里 1 次）；第一轮失败第二轮通只记日志、不计失败）；
+     ⑤ 置顶规则仍生效（`watch_rules_ok` 调 `clash_rules verify`，失败隔 `WATCH_RULES_RETRY_GAP` 秒再验一次）。
+     分工：本地读得到的状态（TUN / 系统代理 / `now` 链）是确定事实，**单次不满足就是失效**；依赖内核 API 的两项（节点延迟实测、置顶规则校验）才做重试/两轮确认。
+   - **内核可达单独不算豁免**。v1.8.28 就是因为单问内核就 `return 0`，把「系统代理配置挂了」的真故障免掉了：Claude 桌面版自己就走系统代理（本机日志 `dialling wss://bridge.claudeusercontent.com through the system's https proxy`）。现在内核延迟实测只是保护层的第 ④ 项，必须与 TUN、系统代理、链路、规则同时成立才豁免采样失败；任何一条坏了，`WATCH_MISS_REASON="${plain}，${WATCH_GUARD_REASON}"`，`watch_cycle` 返回 2、`watch` 当场 `stop_claude_now`。
+   - **采样腿**（`watch_cycle`，证据层）保留 2026-12-14 加的第三探：系统代理（10s）→ 隔 1 秒复检（6s）→ 隔 3 秒第三探（6s），专门挡 1–2 秒的 TLS 自愈微窗口（实测失败形态 `curl:35/35(TLS 握手失败)`，两探会落进同一微窗口）。三次全空 → 调 `watch_guard_layer`：完好则 `watch_log` 记「保护层完好(内核可达 Nms) —— 记证据,不计失败」并 `return 0`；失效则 `watch_log` 记「判定断:…;保护层失效:…」并 `return 2`。**采到 IP 仍比基线，变了当场 `return 1`**——「出口变了」是确定事实，不等保护层。
+   - **探测项失败不熔断**（`probe_failure` / `CLAUDE_SWITCHER_PROBE_FAILS` / `watch_check_probe_only`）。`check` 里属探测/采样性质的条目（`optional_failure`、生态可达性）除原有 `fails` 外还经 `probe_failure` 记进 `CLAUDE_SWITCHER_PROBE_FAILS` 指向的文件；`watch()` 调 `check` 时传 `$BASE/.watch-probe-fails`，用 `watch_check_probe_only` 判断整轮 `FAIL:` 串是否**全部**命中该文件：是则只记日志「整轮检查只有探测项未通过(记证据,不熔断)」、不杀；否则（含分类文件缺失、或失败项里有硬失败）走 `sleep 5` 复检，复检仍失败且非纯探测项才 `stop_claude_now`。**读不到分类文件按硬失败处理**（安全侧）。
+   - **生态可达性两条都 000 才算不可达**。`check` 与 `checkdetail` 第 15 项的判据由「任一 000」改为「`claude.ai` 与 `api.anthropic.com` 两条都 000」；`api` 回 401 是正常（未带 key），不能当不可达（04:27 就是这么误判的）。`ecology_probe_one` 单条 000 用 `ECOLOGY_RETRY_TIMEOUT`（5s）重试一次、间隔 `ECOLOGY_RETRY_GAP`（1s）；两条并发改为各自子进程写 `.1/.2` 后按固定顺序拼成两行，避免并行输出交错。
+   - **旧判据已移除**：`watch_probe_claude`、`WATCH_CLAUDE_PROBE`、`WATCH_CLAUDE_TIMEOUT`、`WATCH_CLAUDE_URLS`、`WATCH_EXIT_RETRY_MS`。2026-12-14 的「问 Claude 自己那两条地址」也是用户态 HTTPS 探测、同样会被负载饿死，已被保护层实测取代。
+   - 判据参数（`WATCH_PROBE_TIMEOUT` / `WATCH_PROBE_RETRY_TIMEOUT` / `WATCH_CONFIRM_GAP` / `WATCH_CONFIRM_GAP2` / `WATCH_EXIT_TIMEOUT_MS` / `WATCH_GUARD_GAP` / `WATCH_RULES_RETRY_GAP` / `WATCH_MISS_LIMIT`）只放在脚本头部判据区并带 `:-` 兜底；`ECOLOGY_TIMEOUT` / `ECOLOGY_RETRY_GAP` / `ECOLOGY_RETRY_TIMEOUT` 紧挨生态探测函数声明，同样带 `:-` 兜底。
 
 3.1.1 **Claude 在跑时，不许碰它的链路**（2026-12-14 事故）。那天我在用户跑 Claude 时做了四件事：刷 root 守护（含 `dscacheutil -flushcache` + `HUP mDNSResponder`）、`pkill` App 换版本、对同一出口连做 24 次 delay 测量、把 858 项全量测试连跑三遍。会话被挤断（Claude 日志 `socket closed: 1006` / `TypeError: Failed to fetch`），而检查 16 项全 ok —— **出口 IP 没变，「出口一致」永远看得见通过，看不见被挤**。所以：
 
@@ -298,13 +306,14 @@ App 检查入口已改为 `checkdetail --json`：JSON 成功时按 `reportRowMap
    - 跑测试只走 `bash scripts/run-tests.sh`（Claude 在跑就拒绝）。改一行代码用 `bash scripts/run-tests.sh tests.test_watch_probe` 只跑相关模块 —— 在真机上跑 16 分钟全量，本身就是这次的成因。
    - 我这边另有一条纪律：**不主动重装/重启用户的 App**，除非用户明确要求；需要改核心生效时先问，并说明会中断多久。
 
-3.2 **出口探测必须是双通道，缺一条就会误杀**（2026-12-14 实测：一天 5 次熔断里 3 次是误杀，`watch.log` 同一时刻的出口审计却是 `ip=66.17.65.38 loc=US`）。`watch_cycle` 的那条 curl 走系统代理 `127.0.0.1:<port>`，而 Verge 刷新 `/system-proxy` 时那条 PUT 有 2s 上限（历史日志 40 次超时）——超时期间探测拿不到 ip，TUN 与节点却都活着。所以 curl 失手后必须再问内核一次：`watch_exit_alive` 打 `/proxies/<当前出口>/delay`，内核自己连节点、**不经系统代理**。它的四条约束：
+3.2 **出口采样失败不再是判据；保护层实测才是**（2026-12-16）。旧的「双通道」版把采样失败后的豁免押在 `watch_probe_claude` 这条用户态 HTTPS 上（内核腿只用来写原因），可它自己同样会被本机负载饿死；拆成保护层 / 证据层两层后：`watch_cycle` 的 curl 只负责「采到的 IP 变没变」（变了立刻断）和「没采到时给日志留证据（`watch_curl_note` / `watch_curl_plain`）」，是否熔断由 `watch_guard_layer` 判。它的约束：
 
-   - 出口名沿 `/proxies` 的 `now` 链走到最深叶子，不写死节点名（换订阅就失效）；只测当前那一个，不枚举候选（枚举会建 N 条连接，巡检自己曾把内核压出 20 个假超时）。
+   - 出口名沿 `/proxies` 的 `now` 链走到最深叶子（`watch_exit_leaf`），不写死节点名（换订阅就失效）；只测当前那一个，不枚举候选（枚举会建 N 条连接，巡检自己曾把内核压出 20 个假超时）。
    - 只读：不许 PUT `/proxies`、不许 `node_select`。
-   - 内核通道的结论**只写进原因，不改变判定**（见 3.1）：它可达也照样熔断。
-   - 内核通道不可用（别的客户端、内核没起）时直接判这条腿失效，不许自己再造一条 curl 腿。
-   - **探测必须带回 curl 的退出码**。`watch_probe_ip` 先接住输出再解析并 `return "$rc"`，
+   - 内置叶子（`DIRECT` / `REJECT` / `REJECT-DROP` / `PASS` / `COMPATIBLE` / `GLOBAL`）一律判链路漂移，不再打 delay。
+   - 内核不可用（别的客户端、内核没起）时直接判保护层失效，不许自己再造一条 curl 腿。
+   - **出口探测的超时必须给 6s**：实测同一个出口 2.5s 超时时 8 次里 7 次失败、4s 时 6 次里 1 次、6s 时 6 次全通（节点延迟始终 240~285ms）——**那是建链开销，不是节点抖动**。这是第 ④ 项的内部实现，不代表它可以单独豁免采样失败。
+   - **系统代理端口与节点地址都不写死**：`clash_mixed_port` 从 `clash-verge.yaml` 的 `mixed-port:`（回落 `port:`）读端口；`node_server` 只读 `proxies:` 段按条目解析 `server`（节点名带中文与 emoji，不能用简单 awk 按列切）。**探测必须带回 curl 的退出码**。`watch_probe_ip` 先接住输出再解析并 `return "$rc"`，
      `watch_cycle` 用它拼出 `curl:35/35/35(TLS 握手失败)` 这类注解（`watch_curl_note`，
      三个码，同一个原因不重复写）。原来 `curl | sed | head` 的管道状态是 `head` 的，
      退出码被吞掉 —— 2026-12-14 用户问「网络持续断连怎么回事」时，日志里只有
@@ -323,9 +332,12 @@ App 检查入口已改为 `checkdetail --json`：JSON 成功时按 `reportRowMap
 3.4 **界面文案先人话、再证据**（2026-12-14 用户连问三个「这是什么鬼」：「备用出口是怎么回事」「（出口）探测这个是什么鬼」「怎么还是这样的」）。
 
    - **熔断原因是给人读的**，会进横幅、系统通知和异常清单。唯一允许的形态是
-     `出口连不上 · TLS 握手失败，但 Clash 内核可达 664ms（本机代理设置异常）`。
+     `出口连不上 · 超时，TUN 网卡不在线`（`watch` 统一加 `出口连不上 · ` 前缀，
+     `WATCH_MISS_REASON` = `watch_curl_plain` 的采样原因 + `，` + `WATCH_GUARD_REASON` 的保护层原因）。
      curl 退出码只进 `watch.log`：`watch_curl_note` 产 `curl:35/35/35(TLS 握手失败)`，
-     `watch_curl_plain` 产用户可见的那半句（同一原因不重复写）。「腿」「探测轮次」
+     `watch_curl_plain` 产用户可见的那半句（同一原因不重复写）。`WATCH_GUARD_REASON` 的五种取值
+     （`TUN 网卡不在线` / `系统代理没指向 Clash 端口` / `出口链路不再指向固定节点` /
+     `Clash 内核也连不上` / `规则置顶失效`）也都是人话。「腿」「探测轮次」
      这类内部叫法不许出现在用户可见文本里（`test_fuse_reason_is_plain_language`）。
    - **清单标题写「什么坏了」**：`备选出口超时` / `出口连不上` / `出口 IP 变了`。
      「备用出口」是内部叫法、「出口探测」是机制名，用户在自己的网关上对不上它们。
@@ -339,12 +351,7 @@ App 检查入口已改为 `checkdetail --json`：JSON 成功时按 `reportRowMap
      就是自相矛盾（用户原话「怎么还是这样的」）。环里改画停止符，弧不填
      （`test_ring_shows_a_stop_mark_not_a_percentage_when_intercepted`）。
 
-3.5 **心跳覆盖「单个步骤」，不覆盖「一整轮」**。加第三探之后一轮最坏 35s（三探 26s +
-   内核两腿 9s），整轮 `check` 8~25s。所以 `watch()` 在**循环开头**和**整轮检查之前**
-   各吐一次 `BEAT:`，App 的 `beatTimeout` 取 90s（单步上界的 2.5 倍）。原来的 26s
-   比一轮还短，巡检正常工作也必然超时，界面就报「巡检失联」——2026-12-14 用户截图
-   里那条红字正是这么来的。改这个数之前先算一轮最坏耗时，别拿「10 秒一轮」的旧印象
-   套（`test_heartbeat_survives_a_slow_round`、`test_heartbeat_timeout_covers_a_slow_round`）。
+3.5 **心跳覆盖「单个步骤」，不覆盖「一整轮」**。加第三探与保护层两轮确认之后一轮最坏约 44s（三探 26s + 内核实测 6+2+6s + 规则校验与重试约 4s），整轮 `check` 8~25s。所以 `watch()` 在**循环开头**和**整轮检查之前**各吐一次 `BEAT:`，App 的 `beatTimeout` 取 90s（单步上界的 2 倍）。原来的 26s 比一轮还短，巡检正常工作也必然超时，界面就报「巡检失联」——2026-12-14 用户截图里那条红字正是这么来的。改这个数之前先算一轮最坏耗时，别拿「10 秒一轮」的旧印象套（`test_heartbeat_survives_a_slow_round`、`test_heartbeat_timeout_covers_a_slow_round`）。
 
 4. **停 Claude 必须落到 `pkill`**。`osascript quit` 对 Tauri/Electron 应用经常无响应，等 3 秒仍在就直接 `pkill`，同时清掉 `claude-code/cli.js` 与 `@anthropic-ai/claude-code` 两类 CLI 进程。少清一类，就会留下一个还在发请求的进程。
 5. **`TERM`/`INT` 的 trap 里必须 `exit`**。bash 的 trap 执行完会回到被中断的地方继续跑，只删 pidfile 不 `exit` 的话，App 的 `terminate()` 压根停不下巡检——实测就是这样每重启一次 App 就多一个孤儿守护，各自拿一份基线判出口。`EXIT` 分支只做清理，不要 `exit`（会递归）。

@@ -32,7 +32,7 @@ Light and dark variants: [docs/images/](docs/images/).
 | | |
 |---|---|
 | **Blocks launch when** | the proxy is down, TUN is not capturing traffic, the egress country is wrong, the egress drifted, timezone or locale contradicts the IP, IPv6 bypasses the tunnel, DNS or WebRTC leaks, the bodyguard is offline, pinned rules are not loaded, or Claude is unreachable |
-| **Keeps guarding after launch** | egress compared every 10s, full audit every 60s; Claude is stopped after two consecutive anomalies |
+| **Keeps guarding after launch** | egress compared every 10s, full audit every 60s; Claude is stopped as soon as the protection layer confirms an outage |
 | **Does not judge** | the quality of your line, an account's history, or Anthropic's server-side decisions. Checks only change this machine's configuration |
 | **Does not guarantee** | "16 green" proves traffic went through the proxy at that moment — **not** that a dead proxy will not fall back to a direct connection. Only a `drill` proves that, and the result is recorded in the report's `fail_closed` field |
 
@@ -107,7 +107,7 @@ This project manages local environments and login state for multiple Claude acco
 - **Four-dimension weighted score** — identity / isolation / consistency / guard, used for diagnosis and ranking. The home screen **does not show this score**: the ring reads "16/16" (passed / total), its thickness is only a border, and its color answers only "can I launch?". A low score does not mean you cannot start: low IP purity drags it down while remaining a soft signal.
 - **One environment per slot** — switching A–H also swaps Claude Code's `~/.claude/` and `~/.claude.json`, so the desktop app and the CLI never share a session. Snapshots use APFS copy-on-write cloning, so unchanged data is not duplicated. A `CLI` badge on a slot card means that slot stores terminal state too; switching is refused while `claude` runs in a terminal.
 - **Per-slot egress pinning** — declare one fixed exit for a slot; switching there applies the node before switching accounts. Unbound slots use the best node from the current scan, and the pin outranks the scan.
-- **Runtime watchdogs** — the egress is sampled every 10s and the full audit runs every 60s; two consecutive anomalies stop Claude, write `incidents.log`, and surface via banner, menu bar, and notification. A separate drift watchdog records the timezone and proxy settings and rolls back silent changes made by other software.
+- **Runtime watchdogs** — the egress is sampled every 10s and the full audit runs every 60s. The stop decision is driven by the protection layer (TUN up, system proxy pointing at Clash, the active chain still pinned to the fixed node, the node reachable through the kernel over two rounds, and pinned rules verified); any failed local check stops Claude immediately. Egress samples whose IP differs from the baseline stop Claude at once; three empty samples are recorded as evidence and handed to the protection layer, and a failed full audit only stops Claude when a hard check (not just a probe) failed. Stops write `incidents.log` and surface via banner, menu bar, and notification. A separate drift watchdog records the timezone and proxy settings and rolls back silent changes made by other software.
 
 ### How the IP purity score is computed
 

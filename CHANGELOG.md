@@ -4,6 +4,29 @@
 每条都注明**触发条件 / 影响组件 / 根因**，方便日后判断「这条改动到底动了什么」。
 更细的工程依据（代码位置、实测命令、负例对照）在 [AGENTS.md](AGENTS.md)。
 
+## v1.8.33-dev（2026-12-16）
+
+**熔断判据不再建在被本机负载饿死的用户态探针上**。12-16 03:24–03:44 与 04:21–04:31 两次误熔断：Claude Code 跑 AIBook 的 Xcode 测试把 load 推到 130–380、swap 用满，`watch` 的用户态 curl 三探全超时（`rc=28`），同一瞬间内核侧实测固定节点 269/627ms 可达、出口一直 `66.17.65.38`；04:27 又是 `claude.ai` 单条生态探测 `000`（同时 `api.anthropic.com` 回 `401` = 可达）把正在跑的会话熔断了。用户原话：「不是说好的稳定吗，怎么依稀又 ip 出口不行了」。
+
+### 修复
+
+- **保护层实测成为唯一熔断判据，curl 采样降级为证据**
+  影响组件：`core/claude-switch.sh`（新增 `watch_guard_layer`：TUN 在线 + 系统代理指向 Clash 端口（`watch_sysproxy_ok`，端口由 `clash_mixed_port` 从 `clash-verge.yaml` 的 `mixed-port:` 读，不写死 7897）+ `now` 链叶子仍是固定节点且 `server` 等于基线（`watch_exit_leaf` / `watch_chain_fixed` / `node_server`）+ 固定节点经内核 `/proxies/<leaf>/delay` 两轮实测可达（`watch_exit_alive`，隔 `WATCH_GUARD_GAP` 秒，因为内核 API 实测 3 次里 1 次 5 秒 504）+ 置顶规则仍生效（`watch_rules_ok`，失败隔 `WATCH_RULES_RETRY_GAP` 秒重试一次）。本地确定性状态（TUN / 系统代理 / `now` 链）单次即判，依赖内核 API 的两项（节点延迟实测、规则校验）重试/两轮确认。`watch_cycle` 三探全空后改调保护层：完好 → 记「保护层完好(内核可达 Nms) —— 记证据,不计失败」并 `return 0`；失效 → `WATCH_MISS_REASON="${plain}，${WATCH_GUARD_REASON}"`、`return 2`。采到 IP 仍与基线比对，变了当场 `return 1`）。删除 `watch_probe_claude`、`WATCH_CLAUDE_PROBE`、`WATCH_CLAUDE_TIMEOUT`、`WATCH_CLAUDE_URLS`、`WATCH_EXIT_RETRY_MS`（旧的「问 Claude 自己的地址」同样是会被负载饿死的用户态 HTTPS）。新增参数 `WATCH_GUARD_GAP`、`WATCH_RULES_RETRY_GAP`；`watch()` 初始化 `WATCH_EXIT_SERVER` / `WATCH_GUARD_REASON` / `WATCH_GUARD_MS`。
+  触发条件：用户态探针被本机过载饿死时，保护层（内核实测 + 本地状态）仍然完好，出口 IP 一直是 `66.17.65.38`。
+  行为：保护层确认失效才熔断（`WATCH_MISS_LIMIT` 仍为 1，不攒轮数）；熔断文案 `出口连不上 · <采样原因>，<保护层原因>`，如 `出口连不上 · 超时，TUN 网卡不在线`。
+  负例：`tests/test_watch_probe.py`（`WatchGuardLayerTests` 各失效分支 + 内核两轮确认 + 规则重试；`WatchCycleBehaviourTests::test_probe_failure_with_healthy_guard_layer_is_evidence_only` 断言 rc=0、reason 为空、stderr 含「保护层完好」「记证据」且不含「判定断」；`test_guard_failure_is_a_confirmed_outage` 断言 reason == `超时，TUN 网卡不在线`；`WatchFuseContractTests::test_claude_channel_probe_is_gone` 钉住旧函数/变量已删）、`tests/test_watch.py`（`test_probe_failure_with_a_healthy_guard_layer_keeps_going` 三 IP 序列 rc `[0,0,0]`）。
+
+- **整轮检查只剩探测项失败时不再熔断**
+  影响组件：`core/claude-switch.sh`（新增 `probe_failure` / `optional_failure` 分类写入 `CLAUDE_SWITCHER_PROBE_FAILS` 指向文件；`check` 开头清零 `probefails`，末尾写文件（无探测项失败时写空文件）；新增 `watch_check_probe_only` 逐条 `grep -Fxq` 比对 `FAIL:` 串；`watch()` 调 `check` 时传 `$BASE/.watch-probe-fails`（每次前 `rm -f`），纯探测项 → 只记日志不杀；非纯探测项 → `sleep 5` 复检，复检仍非纯探测项才 `stop_claude_now`；读不到分类文件按硬失败处理）。
+  触发条件：整轮审计把 WebRTC / DNS / 生态可达性等可选探测项的失败和 TUN / 内核 / 规则等硬失败同等对待，用户态探针被负载饿死就触发整轮熔断。
+  行为：只有硬失败（或分类文件缺失）才参与整轮熔断。
+  负例：`tests/test_egress_probe.py`（`test_check_reports_probe_failures_to_the_watch_side_file` 断言文件只含 `Anthropic生态不可达(000/000)`、不含 TUN/内核；`test_check_writes_an_empty_side_file_for_hard_failures`）、`tests/test_watch_probe.py`（`WatchGateProbeOnlyTests`：纯探测项软、混合失败硬、缺文件硬、空失败不软）。
+
+- **生态可达性：两条都 000 才算不可达，单条 000 重试一次**
+  影响组件：`core/claude-switch.sh`（`ecology_probe_one` 遇 `000` 隔 `ECOLOGY_RETRY_GAP`(1s) 用 `ECOLOGY_RETRY_TIMEOUT`(5s) 重试一次；`ecology_probe_start` 两条探测各写 `.1/.2` 后按固定顺序拼成两行；`check` 与 `checkdetail` 第 15 项判据由「任一 000」改为 `r1 == 000 && r2 == 000`；生态探测失败同时经 `probe_failure` 分类）。
+  触发条件：04:27 `claude.ai` 单次 `000`、`api.anthropic.com` 回 `401`（401 = 可达，未带 key 的正常响应）被「任一 000」判成不可达。
+  负例：`tests/test_egress_probe.py`（`test_single_endpoint_timeout_with_api_reachable_is_not_unreachable`、`test_api_timeout_with_claude_ai_reachable_is_not_unreachable`、`test_strict_baseline_still_needs_both_endpoints_down`、`EcologyProbeRetryTests` 4 例）。
+
 ## v1.8.32-dev（2026-12-14）
 
 用户在 v1.8.31 的截图上问了三个问题，都是**界面在说黑话、或者自己打自己**：

@@ -1,18 +1,26 @@
-"""出口探测双通道的回归测试。
+"""出口巡检熔断判据的回归测试。
 
-这一项存在的理由:12-14 一天 5 次熔断,其中 3 次是「出口探测连续 3 次失败」。
-`~/.claude-switcher/watch.log` 同一时刻的出口审计是 `ip=66.17.65.38 loc=US`,
-节点巡检也报 303ms —— 出口根本没断。断的是探测走的那条腿:
-curl 经系统代理 127.0.0.1:7897,Verge 刷 /system-proxy 的那条 PUT 有 2s 上限,
-超时期间探测拿不到 ip,而 TUN 与节点都活着。
+判据的两次翻案:
 
-所以断言两件事:
-1. 系统代理那条腿失败后必须再问内核一次(内核自己连节点,不经系统代理);
-2. 判据参数不许再写死在循环里 —— 窗口要对齐代理组自己的自愈窗口。
+1. 2026-12-14:一天 5 次熔断,其中 3 次是误杀 —— 用户态 curl 探针拿不到 ip,
+   而 TUN 与节点都活着。当时加了「内核腿」,但只准它解释原因、不许它豁免失败。
+2. 2026-12-16:03:34~03:44 本机 load 130~380、swap 用满,用户态 curl 三次全超时
+   (rc=28),同一瞬间内核侧实测 269/627ms 可达、出口一直是 66.17.65.38;
+   04:27 又是 claude.ai 单条生态探测 000(同时 api 回了 401 = 可达)把正在跑的
+   会话熔断了。**安全判定建在会被饿死的用户态探针上,就会把活着的会话杀掉。**
+
+现在的判据:
+- 保护层实测(watch_guard_layer)是权威:内核侧固定节点可达、TUN 在线、系统代理
+  指向本机端口、now 链钉在固定节点、置顶规则还在。任一失效 → 熔断。
+- 出口 IP 采样(curl 三次)是证据层:采到 IP 就比基线;三次全空只交给保护层判,
+  保护层完好就记证据、不熔断。
+- 内核 API 自己也会偶发超时(实测 3 次里 1 次 5 秒 504),所以内核实测要隔 2 秒
+  两轮确认;TUN/系统代理/链路/规则这些本地读得到的状态单次即判。
 """
 import os
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -29,8 +37,8 @@ def extract(name, text=None):
     return match.group(0)
 
 
-def function_body(name):
-    src = extract(name)
+def function_body(name, text=None):
+    src = extract(name, text)
     return src[src.index("{\n") + 1:src.rindex("}")]
 
 
@@ -40,7 +48,11 @@ def code_lines(text):
                      if not line.lstrip().startswith("#"))
 
 
-class WatchProbeContractTests(unittest.TestCase):
+def shell_quote(value):
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
+class WatchFuseContractTests(unittest.TestCase):
     def test_probe_timeout_is_a_param_not_a_literal(self):
         body = code_lines(function_body("watch_cycle"))
         self.assertIn("WATCH_PROBE_TIMEOUT", body)
@@ -61,25 +73,25 @@ class WatchProbeContractTests(unittest.TestCase):
         self.assertIn("${WATCH_MISS_LIMIT:-1}", code_lines(function_body("watch")))
 
     def test_probe_is_retried_before_any_tolerance(self):
-        """误杀靠「快复检 + 双通道」压掉,不靠「多等几轮」。"""
+        """误杀靠「快复检」压掉,不靠「多等几轮」。"""
         body = code_lines(function_body("watch_cycle"))
         self.assertGreaterEqual(body.count("watch_probe_ip "), 3)
         self.assertIn("WATCH_CONFIRM_GAP", body)
 
-    def test_kernel_is_diagnosis_not_exemption(self):
-        """问内核只为把原因写清楚;**问完之后不许 return 0**。
+    def test_probe_failure_is_judged_by_the_guard_layer(self):
+        """三次采样全空之后,判官是保护层实测 —— 不是 curl 采样本身。
 
-        这是 2026-12-14 事故的教训:内核可达被当成「没断」,把 Claude 真正在用的
-        那条腿的失败免掉了。
+        2026-12-16 03:35/04:27 两次误杀都是采样腿被本机负载饿死,保护层完好。
         """
         body = code_lines(function_body("watch_cycle"))
-        gap = body.split("watch_exit_alive", 1)
-        self.assertEqual(len(gap), 2, "watch_cycle 没有问内核通道")
-        # 只看失败分支(到采到 ip 之后为止):函数末尾那个 return 0 是「出口没变」的正常返回。
-        fail_branch = gap[1].split('key=$(ip_key', 1)[0]
-        self.assertIn("return 2", fail_branch, "内核确认之后没有保留「断」的判定")
-        self.assertNotIn("return 0", fail_branch, "内核可达不许再豁免失败")
+        parts = body.split("watch_guard_layer", 1)
+        self.assertEqual(len(parts), 2, "watch_cycle 没有查保护层")
+        fail_branch = parts[1].split("key=$(ip_key", 1)[0]
         self.assertIn("WATCH_MISS_REASON", fail_branch, "原因要写下来给熔断文案用")
+        self.assertIn("return 0", fail_branch, "保护层完好 = 记证据,不计失败")
+        self.assertIn("return 2", fail_branch, "保护层失效 = 确认的断")
+        self.assertLess(fail_branch.index("return 0"), fail_branch.index("return 2"),
+                        "先判保护层完好(不计失败),再落 return 2")
 
     def test_fuse_message_carries_the_reason(self):
         body = code_lines(function_body("watch"))
@@ -93,16 +105,25 @@ class WatchProbeContractTests(unittest.TestCase):
         self.assertNotIn("cdn-cgi/trace", body)
 
     def test_kernel_leg_follows_now_instead_of_hardcoding_the_exit(self):
-        body = code_lines(function_body("watch_exit_alive"))
-        self.assertIn('"now"', body)
-        self.assertNotRegex(body, r"固定IP")
-        # 组名与测速地址都来自环境层/配置,不写进函数体。
-        self.assertNotIn("generate_204", body)
+        leaf = code_lines(function_body("watch_exit_leaf"))
+        alive = code_lines(function_body("watch_exit_alive"))
+        self.assertIn('"now"', leaf, "沿 now 链走,不写死节点名")
+        self.assertIn("watch_exit_leaf", alive, "测速的叶子由 watch_exit_leaf 解析")
+        for body in (leaf, alive):
+            self.assertNotRegex(body, r"固定IP")
+            self.assertNotIn("generate_204", body)
 
     def test_kernel_leg_is_read_only(self):
+        for name in ("watch_exit_leaf", "watch_exit_alive"):
+            body = code_lines(function_body(name))
+            for verb in ("PUT", "-X POST", "node_select", "node_select("):
+                self.assertNotIn(verb, body, "%s 不许改内核状态" % name)
+
+    def test_kernel_leg_refuses_builtin_leaves(self):
+        """DIRECT/REJECT 不是代理:它们就算「测速成功」也不算出口活着。"""
         body = code_lines(function_body("watch_exit_alive"))
-        for verb in ("PUT", "-X POST", "node_select", "node_select("):
-            self.assertNotIn(verb, body)
+        self.assertIn("DIRECT", body)
+        self.assertIn("REJECT", body)
 
     def test_probe_leg_hands_back_curl_exit(self):
         """`watch_probe_ip` 必须把 curl 的退出码带出来。
@@ -133,12 +154,7 @@ class WatchProbeContractTests(unittest.TestCase):
         self.assertNotIn("(通过但无 ip)/", out.stdout)
 
     def test_curl_plain_drops_the_exit_codes(self):
-        """用户看得见的那半句只留人话,退出码归日志。
-
-        2026-12-14 屏上写的是「系统代理腿三次失败 · curl:35/35/35(TLS 握手失败)」,
-        用户问「触头探测这个是什么鬼」。原因会进横幅、系统通知和异常清单,
-        所以它必须是一句人话 —— 三个 35 对排查有用,对读它的人没有用。
-        """
+        """用户看得见的那半句只留人话,退出码归日志。"""
         script = (extract("watch_curl_why") + "\n" + extract("watch_curl_plain") + "\n"
                   + 'watch_curl_plain 35 35 35; echo "|end"\n'
                   + 'watch_curl_plain 7 28 28; echo "|end"\n'
@@ -151,47 +167,53 @@ class WatchProbeContractTests(unittest.TestCase):
         self.assertNotIn("curl:", out.stdout, "退出码属于日志")
         self.assertIn("[quiet]", out.stdout)
 
-    def test_claude_crosscheck_is_the_same_leg_not_the_kernel(self):
-        """「Claude 通道可达」这一问必须走同一条腿、同一种传输。
-
-        它和内核那条腿(exemption)是两件事:内核腿是 `/proxies/<出口>/delay`,
-        走 unix socket、明文 HTTP、不经系统代理;这里仍是普通 HTTPS,
-        目标换成 Claude 真正在连的地址。判据从「一个无关的测速目标」换成
-        「Claude 的两条真实通道」—— 这不是放宽,是换对了被保护的对象。
-        """
-        body = code_lines(function_body("watch_probe_claude"))
-        self.assertIn("curl", body)
-        self.assertNotIn("--noproxy", body, "和 trace 那条腿一样,不经额外代理参数")
-        self.assertNotIn("/delay", body, "内核 API 是另一条通道,不是这条判据")
-        self.assertIn("WATCH_CLAUDE_URLS", body, "地址由判据区的变量给,不写死在函数里")
-        # 只握手:4xx 也算通。--fail 会让 403/404 变成「断」,反而更爱误熔断。
-        self.assertNotIn("--fail", body)
-
-    def test_claude_crosscheck_runs_between_the_probes_and_the_kernel(self):
-        cycle = code_lines(function_body("watch_cycle"))
-        i_claude = cycle.index("watch_probe_claude")
-        i_kernel = cycle.index("watch_exit_alive")
-        self.assertLess(i_claude, i_kernel,
-                        "先问 Claude 通道,再拿内核腿解释原因")
-        self.assertIn('"${WATCH_CLAUDE_PROBE:-1}" = "1"', cycle,
-                      "要有开关,测试与排障时能关掉")
-        tail = cycle[i_claude:i_kernel]
-        self.assertIn("return 0", tail, "Claude 通道可达 = 出口没断,这一轮不计失败")
+    def test_claude_channel_probe_is_gone(self):
+        """用户态 Claude 通道探测已退出判据:它和 trace 一样会被负载饿死。"""
+        for token in ("watch_probe_claude", "WATCH_CLAUDE_PROBE", "WATCH_CLAUDE_URLS"):
+            self.assertNotIn(token, TEXT)
 
     def test_fuse_reason_is_plain_language(self):
         """`WATCH_MISS_REASON` 是给用户看的:不许带退出码,也不许写「腿」。"""
         body = code_lines(function_body("watch_cycle"))
-        fail = body.split("watch_exit_alive", 1)[1].split("key=$(ip_key", 1)[0]
+        fail = body.split("watch_guard_layer", 1)[1].split("key=$(ip_key", 1)[0]
         reasons = [line.strip() for line in fail.splitlines()
                    if line.strip().startswith("WATCH_MISS_REASON=")]
-        self.assertEqual(len(reasons), 3, "内核可达/内核不可达/接口不可用三种结局各要一句")
-        for line in reasons:
-            self.assertIn("${plain}", line, "要用翻译过的原因:%s" % line)
-            self.assertNotIn("${note}", line, "curl 退出码只进日志:%s" % line)
-            self.assertNotIn("curl", line, line)
-            self.assertNotIn("腿", line, "「腿」是内部黑话:%s" % line)
+        self.assertEqual(len(reasons), 1, "保护层失效只有一处写熔断原因")
+        line = reasons[0]
+        self.assertIn("${plain}", line, "要用翻译过的原因:%s" % line)
+        self.assertIn("${WATCH_GUARD_REASON}", line, "要带上保护层判出的原因:%s" % line)
+        self.assertNotIn("${note}", line, "curl 退出码只进日志:%s" % line)
+        self.assertNotIn("curl", line, line)
+        self.assertNotIn("腿", line, "「腿」是内部黑话:%s" % line)
         # 日志那一半仍然要带退出码 —— 否则排查时又只剩一句空话。
-        self.assertIn('watch_log "判定断:系统代理腿三次失败${note}', fail)
+        self.assertIn('watch_log "判定断:出口采样三次失败${note}', fail)
+
+    def test_guard_reasons_are_plain_language(self):
+        body = code_lines(function_body("watch_guard_layer"))
+        reasons = re.findall(r'WATCH_GUARD_REASON="([^"]*)"', body)
+        self.assertGreaterEqual(len(reasons), 5, "六个失效结局各要有自己的原因")
+        for reason in reasons:
+            self.assertNotIn("腿", reason)
+            self.assertNotIn("curl", reason)
+            self.assertNotRegex(reason, r"\d{2,}")
+        # 每一种失效都要能被单独点名,不能都写「内核不可达」。
+        joined = " ".join(reasons)
+        for token in ("TUN", "系统代理", "固定节点", "Clash 内核也连不上", "规则置顶", "Clash 接口不可用"):
+            self.assertIn(token, joined)
+
+    def test_guard_kernel_leg_is_confirmed_twice(self):
+        """内核 API 自己也会偶发 504:单次失败不算数,两轮都不通才判死。"""
+        body = code_lines(function_body("watch_guard_layer"))
+        self.assertGreaterEqual(body.count("watch_exit_alive "), 2)
+        self.assertIn("WATCH_GUARD_GAP", body)
+        self.assertIn("WATCH_EXIT_TIMEOUT_MS", body)
+
+    def test_guard_checks_local_protection_before_the_kernel(self):
+        body = code_lines(function_body("watch_guard_layer"))
+        self.assertLess(body.index("tun_up"), body.index("watch_exit_alive"))
+        self.assertIn("watch_sysproxy_ok", body)
+        self.assertIn("watch_chain_fixed", body)
+        self.assertIn("watch_rules_ok", body)
 
     def test_fuse_message_reads_as_a_sentence(self):
         """「出口探测确认失败 1 轮:…」是黑话,换成「出口连不上 · …」。"""
@@ -202,10 +224,8 @@ class WatchProbeContractTests(unittest.TestCase):
     def test_heartbeat_survives_a_slow_round(self):
         """心跳必须在长步骤**开始前**也吐一次。
 
-        加第三探之后一轮最坏 35s(三探 26s + 内核两腿 9s),而界面原来 26s 就报
-        「巡检失联」—— 巡检好好跑着,屏幕上一片红(2026-12-14 用户截图)。
-        只加长阈值治标:整轮 `check` 时长没有上限。所以要两头都做:
-        这里要求心跳落在每个长步骤之前,那边要求阈值盖得住单个步骤。
+        只加长阈值治标:整轮 `check` 时长没有上限。这里要求心跳落在长步骤之前,
+        那边要求阈值盖得住单个步骤。
         """
         body = code_lines(function_body("watch"))
         self.assertGreaterEqual(body.count('echo "BEAT:'), 3,
@@ -217,31 +237,289 @@ class WatchProbeContractTests(unittest.TestCase):
         self.assertLess(at_check - before, 400, "整轮检查前那一拍离得太远,等于没有")
 
 
-class WatchCycleBehaviourTests(unittest.TestCase):
-    """真跑 watch_cycle,把 curl 与内核通道换成桩。
+class WatchSysproxyTests(unittest.TestCase):
+    """系统代理是否仍指向本机代理端口。"""
 
-    curl_seq / kernel_seq 是按调用顺序喂的返回值:空串 = 这一次失败。
-    用来验证「先复检、再问内核、内核补一刀」这个顺序真的存在,而不是只写在注释里。
+    def run_sysproxy(self, scutil_body):
+        script = (
+            'clash_mixed_port() { echo 7897; }\n'
+            'scutil() {\n' + scutil_body + '\n}\n'
+            + extract("watch_sysproxy_ok") + "\n"
+            + 'watch_sysproxy_ok; echo "rc=$?"\n'
+        )
+        return subprocess.run(["/bin/bash", "-c", script],
+                              capture_output=True, text=True, timeout=20)
+
+    def scutil_text(self, he=1, hp="127.0.0.1", hpo=7897,
+                    hse=1, hsp="127.0.0.1", hspo=7897):
+        return (
+            'cat <<EOF\n'
+            '<dictionary> {\n'
+            '  ExceptionsList : <array> {\n'
+            '    0 : 127.0.0.1\n'
+            '  }\n'
+            '  HTTPEnable : %s\n'
+            '  HTTPPort : %s\n'
+            '  HTTPProxy : %s\n'
+            '  HTTPSEnable : %s\n'
+            '  HTTPSPort : %s\n'
+            '  HTTPSProxy : %s\n'
+            '  SOCKSEnable : 1\n'
+            '  SOCKSPort : 7897\n'
+            '  SOCKSProxy : 127.0.0.1\n'
+            '}\n'
+            'EOF' % (he, hpo, hp, hse, hspo, hsp)
+        )
+
+    def test_local_proxy_pointing_at_mixed_port_is_ok(self):
+        out = self.run_sysproxy(self.scutil_text())
+        self.assertIn("rc=0", out.stdout)
+
+    def test_localhost_alias_is_ok(self):
+        out = self.run_sysproxy(self.scutil_text(hp="localhost", hsp="localhost"))
+        self.assertIn("rc=0", out.stdout)
+
+    def test_wrong_port_is_not_the_clash_exit(self):
+        out = self.run_sysproxy(self.scutil_text(hpo=7890))
+        self.assertIn("rc=1", out.stdout, "指到别的端口走的是别人的出口")
+
+    def test_disabled_http_proxy_is_a_failure(self):
+        out = self.run_sysproxy(self.scutil_text(he=0))
+        self.assertIn("rc=1", out.stdout)
+
+    def test_missing_https_proxy_is_a_failure(self):
+        out = self.run_sysproxy(self.scutil_text(hse=0))
+        self.assertIn("rc=1", out.stdout)
+
+    def test_scutil_failure_is_a_failure(self):
+        out = self.run_sysproxy("return 1")
+        self.assertIn("rc=1", out.stdout)
+
+    def test_mixed_port_comes_from_runtime_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "clash-verge.yaml"
+            cfg.write_text("mixed-port: 7897\nexternal-controller: 127.0.0.1:9097\n",
+                           encoding="utf-8")
+            script = ('CLASH_DIR=%s\n' % shell_quote(tmp) + extract("clash_mixed_port")
+                      + '\np=$(clash_mixed_port); echo "p=$p rc=$?"\n')
+            out = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
+            self.assertIn("p=7897 rc=0", out.stdout)
+
+            cfg.write_text("port: 7890\n", encoding="utf-8")
+            out = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
+            self.assertIn("p=7890 rc=0", out.stdout, "老写法 port: 也要认")
+
+            cfg.unlink()
+            out = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
+            self.assertIn("rc=1", out.stdout, "配置不存在时不许退回写死端口")
+
+
+class WatchChainTests(unittest.TestCase):
+    """链路是否仍钉在固定节点上。"""
+
+    def run_chain(self, leaf_body, server_body, baseline=""):
+        script = (
+            'WATCH_EXIT_SERVER="' + baseline + '"\n'
+            'watch_exit_leaf() { ' + leaf_body + '; }\n'
+            'node_server() { ' + server_body + '; }\n'
+            + extract("watch_chain_fixed") + "\n"
+            + 'watch_chain_fixed; echo "rc=$? baseline=$WATCH_EXIT_SERVER"\n'
+        )
+        out = subprocess.run(["/bin/bash", "-c", script],
+                             capture_output=True, text=True, timeout=20)
+        m = re.search(r"rc=(\d+) baseline=(.*)", out.stdout)
+        self.assertIsNotNone(m, out.stdout + out.stderr)
+        return int(m.group(1)), m.group(2).strip()
+
+    def test_first_read_records_the_baseline(self):
+        rc, baseline = self.run_chain('echo "固定节点"', 'echo "203.0.113.10"')
+        self.assertEqual(rc, 0)
+        self.assertEqual(baseline, "203.0.113.10")
+
+    def test_same_server_stays_fixed(self):
+        rc, baseline = self.run_chain('echo "固定节点"', 'echo "203.0.113.10"',
+                                      baseline="203.0.113.10")
+        self.assertEqual((rc, baseline), (0, "203.0.113.10"))
+
+    def test_server_change_is_a_drift(self):
+        rc, _ = self.run_chain('echo "固定节点"', 'echo "198.51.100.9"',
+                               baseline="203.0.113.10")
+        self.assertEqual(rc, 1, "出口 server 变了 = 出口 IP 不再固定")
+
+    def test_builtin_leaf_is_a_drift(self):
+        rc, _ = self.run_chain('echo DIRECT', 'echo "203.0.113.10"',
+                               baseline="203.0.113.10")
+        self.assertEqual(rc, 1, "now 指向 DIRECT/REJECT 等于没走代理")
+
+    def test_unreachable_kernel_is_unknown_not_drift(self):
+        rc, _ = self.run_chain("return 1", 'echo "203.0.113.10"',
+                               baseline="203.0.113.10")
+        self.assertEqual(rc, 2, "内核接口没答时不定罪,交给内核实测")
+
+    def test_unparseable_node_is_unknown_not_drift(self):
+        rc, _ = self.run_chain('echo "固定节点"', "return 1",
+                               baseline="203.0.113.10")
+        self.assertEqual(rc, 2)
+
+    def test_node_server_reads_runtime_yaml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "clash-verge.yaml"
+            cfg.write_text(
+                "proxies:\n"
+                "- dialer-proxy: dial\n"
+                "  name: 固定节点\n"
+                "  port: 443\n"
+                "  server: 203.0.113.10\n"
+                "  type: http\n"
+                "- name: 另一个\n"
+                "  server: 198.51.100.9\n"
+                "proxy-groups:\n"
+                "- name: G\n"
+                "  server: 192.0.2.99\n",
+                encoding="utf-8")
+            script = ('CLASH_DIR=%s\n' % shell_quote(tmp) + extract("node_server") + "\n"
+                      'node_server "固定节点"; echo "rc=$?"\n'
+                      'node_server "另一个"; echo "rc=$?"\n'
+                      'node_server "DIRECT"; echo "rc=$?"\n')
+            out = subprocess.run(["/bin/bash", "-c", script],
+                                 capture_output=True, text=True, timeout=20,
+                                 env=dict(os.environ, CLAUDE_SWITCHER_PYTHON="/usr/bin/python3"))
+            lines = out.stdout.strip().splitlines()
+            self.assertEqual(lines[0:2], ["203.0.113.10", "rc=0"], out.stdout + out.stderr)
+            self.assertEqual(lines[2:4], ["198.51.100.9", "rc=0"], out.stdout + out.stderr)
+            self.assertEqual(lines[4:5], ["rc=1"], "不存在的节点 / 组里的 server 不算")
+            self.assertNotIn("192.0.2.99", out.stdout)
+
+
+class WatchGuardLayerTests(unittest.TestCase):
+    """保护层实测的各条分支与两轮确认。"""
+
+    def run_guard(self, mode="clash-verge", tun=0, sysproxy=0, chain=0,
+                  alive_seq=("257",), rules_fail_first=0):
+        script = (
+            'set -u\n'
+            'TD=$(mktemp -d); trap "rm -rf $TD" EXIT\n'
+            'PROXY_MODE=' + shell_quote(mode) + '\n'
+            'WATCH_EXIT_TIMEOUT_MS=6000; WATCH_GUARD_GAP=2; WATCH_RULES_RETRY_GAP=0\n'
+            'ALIVE_SEQ="' + " ".join(alive_seq) + '"; RULES_FAIL_FIRST=' + str(rules_fail_first) + '\n'
+            'WATCH_GUARD_REASON=""; WATCH_GUARD_MS=""\n'
+            'nth() { echo "$1" | cut -d" " -f"$2"; }\n'
+            'bump() { local n; n=$(cat "$TD/$1" 2>/dev/null || echo 0);\n'
+            '         n=$((n + 1)); echo "$n" > "$TD/$1"; echo "$n"; }\n'
+            'tun_up() { bump tun >/dev/null; return ' + str(tun) + '; }\n'
+            'watch_sysproxy_ok() { bump sysproxy >/dev/null; return ' + str(sysproxy) + '; }\n'
+            'watch_chain_fixed() { bump chain >/dev/null; return ' + str(chain) + '; }\n'
+            'watch_exit_alive() { local n v; n=$(bump alive); v=$(nth "$ALIVE_SEQ" "$n");\n'
+            '                    [ -n "$v" ] || return 1; echo "$v"; }\n'
+            'clash_rules() { local n; n=$(bump rules); [ "$n" -le "$RULES_FAIL_FIRST" ] && return 1; return 0; }\n'
+            'watch_log() { echo "LOG:$*" >&2; }\n'
+            'sleep() { echo "SLEEP:$*" >&2; }\n'
+            + extract("watch_rules_ok") + "\n"
+            + extract("watch_guard_layer") + "\n"
+            + 'watch_guard_layer; echo "RC=$? REASON=$WATCH_GUARD_REASON MS=$WATCH_GUARD_MS"\n'
+            + 'for k in tun sysproxy chain alive rules; do\n'
+            + '  echo "$k=$(cat "$TD/$k" 2>/dev/null || echo 0)"\n'
+            + 'done\n'
+        )
+        run = subprocess.run(["/bin/bash", "-c", script],
+                             capture_output=True, text=True, timeout=30)
+        m = re.search(r"RC=(\d+) REASON=(.*) MS=(.*)", run.stdout)
+        self.assertIsNotNone(m, run.stdout + run.stderr)
+        counts = dict(re.findall(r"(?m)^(tun|sysproxy|chain|alive|rules)=(\d+)$", run.stdout))
+        counts = {k: int(v) for k, v in counts.items()}
+        sleeps = len(re.findall(r"(?m)^SLEEP:", run.stderr))
+        return (int(m.group(1)), m.group(2).strip(), m.group(3).strip()), counts, sleeps, run.stderr
+
+    def test_healthy_protection_layer_passes(self):
+        (rc, reason, ms), counts, sleeps, _ = self.run_guard(alive_seq=("257",))
+        self.assertEqual((rc, reason, ms), (0, "", "257"))
+        self.assertEqual(counts["alive"], 1, "健康时只测一轮")
+        self.assertEqual(sleeps, 0)
+        self.assertEqual(counts["rules"], 1)
+
+    def test_other_clients_fall_back_to_old_semantics(self):
+        (rc, reason, _), counts, sleeps, _ = self.run_guard(mode="shadowrocket")
+        self.assertEqual(rc, 2)
+        self.assertIn("Clash 接口不可用", reason)
+        self.assertEqual(counts["alive"], 0, "别的客户端没有内核接口,不测")
+        self.assertEqual(sleeps, 0)
+
+    def test_tun_down_is_an_outage_without_kernel_wait(self):
+        (rc, reason, _), counts, sleeps, _ = self.run_guard(tun=1)
+        self.assertEqual(rc, 2)
+        self.assertIn("TUN", reason)
+        self.assertEqual(counts["alive"], 0, "本地状态单次即判,不等内核两轮")
+        self.assertEqual(sleeps, 0)
+
+    def test_system_proxy_off_is_an_outage(self):
+        (rc, reason, _), counts, sleeps, _ = self.run_guard(sysproxy=1)
+        self.assertEqual(rc, 2)
+        self.assertIn("系统代理", reason)
+        self.assertEqual(counts["alive"], 0)
+        self.assertEqual(sleeps, 0)
+
+    def test_chain_drift_is_an_outage(self):
+        (rc, reason, _), counts, sleeps, _ = self.run_guard(chain=1)
+        self.assertEqual(rc, 2)
+        self.assertIn("固定节点", reason)
+        self.assertEqual(counts["alive"], 0)
+        self.assertEqual(sleeps, 0)
+
+    def test_unknown_chain_does_not_convict(self):
+        """链路读不到(3)时不定罪,交给内核实测。"""
+        (rc, _, ms), counts, _, _ = self.run_guard(chain=2, alive_seq=("257",))
+        self.assertEqual((rc, ms), (0, "257"))
+
+    def test_kernel_second_round_recovers(self):
+        """内核接口偶发 504:隔一下再测一轮,通了就不计失败。"""
+        (rc, _, ms), counts, sleeps, err = self.run_guard(alive_seq=("", "255"))
+        self.assertEqual((rc, ms), (0, "255"))
+        self.assertEqual(counts["alive"], 2)
+        self.assertEqual(sleeps, 1, "两轮之间隔 WATCH_GUARD_GAP")
+        self.assertIn("SLEEP:2", err)
+        self.assertIn("第二轮恢复", err)
+
+    def test_kernel_two_empty_rounds_is_an_outage(self):
+        (rc, reason, _), counts, sleeps, _ = self.run_guard(alive_seq=("", ""))
+        self.assertEqual(rc, 2)
+        self.assertIn("Clash 内核也连不上", reason)
+        self.assertEqual(counts["alive"], 2, "两轮都不通才判死")
+        self.assertEqual(sleeps, 1)
+
+    def test_rules_drift_is_an_outage(self):
+        (rc, reason, _), counts, _, _ = self.run_guard(rules_fail_first=99)
+        self.assertEqual(rc, 2)
+        self.assertIn("规则置顶", reason)
+        self.assertEqual(counts["rules"], 2, "规则校验失败后重试一次")
+
+    def test_rules_transient_failure_recovers(self):
+        (rc, _, _), counts, _, _ = self.run_guard(rules_fail_first=1)
+        self.assertEqual(rc, 0)
+        self.assertEqual(counts["rules"], 2)
+
+
+class WatchCycleBehaviourTests(unittest.TestCase):
+    """真跑 watch_cycle,把 curl 采样与保护层换成桩。
+
+    验证顺序:先采样(最多三次)→ 三次全空才问保护层;保护层好 = 记证据不计失败,
+    保护层坏 = rc=2 由调用方熔断。
     """
 
-    def run_cycle(self, ip="", kernel="", curl_seq=None, kernel_seq=None,
-                  watch_k4="v4:old", claude_rc="0"):
+    def run_cycle(self, ip="", curl_seq=None, guard_rc=0,
+                  guard_reason="Clash 内核也连不上", curl_rc=0,
+                  watch_k4="v4:old"):
         curls = " ".join(curl_seq if curl_seq is not None else [ip])
-        kernels = " ".join(kernel_seq if kernel_seq is not None else [kernel])
-        # 计数器必须写在文件里:watch_probe_ip 把 curl 放在管道里跑(子壳),
-        # 变量自增传不回父壳 —— 用变量记次数会永远读到第 0 次,测了个寂寞。
         script = (
             'TD=$(mktemp -d); trap "rm -rf $TD" EXIT\n'
             'BASE="/tmp/claude-switcher-test"; CLASH_DIR="/nonexistent"\n'
             'PROXY_MODE=clash-verge\n'
-            'DEFAULT_PROBE_URL="https://www.gstatic.com/generate_204"\n'
             'WATCH_PROBE_TIMEOUT=10; WATCH_PROBE_RETRY_TIMEOUT=6\n'
-            'WATCH_CONFIRM_GAP=0; WATCH_CONFIRM_GAP2=0; WATCH_EXIT_TIMEOUT_MS=6000; WATCH_EXIT_RETRY_MS=3000\n'
-            'WATCH_CLAUDE_PROBE=1; WATCH_CLAUDE_TIMEOUT=6\n'
-            'WATCH_CLAUDE_URLS="https://bridge.claudeusercontent.com https://api.anthropic.com"\n'
-            'WATCH_CLAUDE_RC="' + claude_rc + '"\n'
-            'CURL_SEQ="' + curls + '"; KERNEL_SEQ="' + kernels + '"\n'
+            'WATCH_CONFIRM_GAP=0; WATCH_CONFIRM_GAP2=0\n'
+            'CURL_SEQ="' + curls + '"; CURL_RC=' + str(curl_rc) + '\n'
+            'WATCH_GUARD_RC=' + str(guard_rc) + '\n'
+            'WATCH_GUARD_REASON_FIX=' + shell_quote(guard_reason) + '\n'
             'WATCH_K4="' + watch_k4 + '"; WATCH_K6=""; WATCH_STOP=""; WATCH_IP=""\n'
+            'WATCH_MISS_REASON=""; WATCH_GUARD_REASON=""; WATCH_GUARD_MS=""\n'
             'watch_log() { echo "LOG:$*" >&2; }\n'
             'ip_key() { echo "v4:$1"; }\n'
             'ip_show() { echo "${1#v4:}"; }\n'
@@ -249,117 +527,146 @@ class WatchCycleBehaviourTests(unittest.TestCase):
             'bump() { local n; n=$(cat "$TD/$1" 2>/dev/null || echo 0);\n'
             '         n=$((n + 1)); echo "$n" > "$TD/$1"; echo "$n"; }\n'
             'curl() { local n v; n=$(bump curl); v=$(nth "$CURL_SEQ" "$n");\n'
-            '         [ -n "$v" ] && echo "ip=$v"; return 0; }\n'
-            # Claude 通道桩:计数单独一笔,用来断言「抖动轮根本不问它」。\n'
-            'watch_probe_claude() { bump claudecall >/dev/null; return "$WATCH_CLAUDE_RC"; }\n'
-            'watch_exit_alive() { local n v; n=$(bump kernel); v=$(nth "$KERNEL_SEQ" "$n");\n'
-            '                     [ -n "$v" ] || return 1; echo "$v"; }\n'
+            '         [ -n "$v" ] && echo "ip=$v"; return "$CURL_RC"; }\n'
+            'watch_guard_layer() { bump guardcall >/dev/null\n'
+            '    if [ "$WATCH_GUARD_RC" = "0" ]; then WATCH_GUARD_MS=257; return 0; fi\n'
+            '    WATCH_GUARD_REASON="$WATCH_GUARD_REASON_FIX"; return 2; }\n'
             + extract("watch_probe_ip") + "\n"
+            + extract("watch_curl_why") + "\n"
+            + extract("watch_curl_note") + "\n"
+            + extract("watch_curl_plain") + "\n"
             + extract("watch_cycle") + "\n"
-            + 'watch_cycle; echo "RC=$? CURLS=$(cat "$TD/curl" 2>/dev/null || echo 0)"\n'
-            + 'echo "KERNELS=$(cat "$TD/kernel" 2>/dev/null || echo 0)"\n'
-            + 'echo "CLAUDECALLS=$(cat "$TD/claudecall" 2>/dev/null || echo 0)"\n'
+            + 'watch_cycle; echo "RC=$? CURLS=$(cat "$TD/curl" 2>/dev/null || echo 0)'
+            + ' GUARDCALLS=$(cat "$TD/guardcall" 2>/dev/null || echo 0) REASON=$WATCH_MISS_REASON"\n'
         )
         out = subprocess.run(["/bin/bash", "-c", script],
-                             capture_output=True, text=True)
-        rc = re.search(r"RC=(\d+) CURLS=(\d+)", out.stdout)
-        kn = re.search(r"KERNELS=(\d+)", out.stdout)
-        cc = re.search(r"CLAUDECALLS=(\d+)", out.stdout)
-        self.assertIsNotNone(rc, out.stdout + out.stderr)
-        self.assertIsNotNone(kn, out.stdout + out.stderr)
-        self.assertIsNotNone(cc, out.stdout + out.stderr)
-        return (int(rc.group(1)), int(rc.group(2)), int(kn.group(1)),
-                int(cc.group(1))), out.stderr
+                             capture_output=True, text=True, timeout=30)
+        m = re.search(r"RC=(\d+) CURLS=(\d+) GUARDCALLS=(\d+) REASON=(.*)", out.stdout)
+        self.assertIsNotNone(m, out.stdout + out.stderr)
+        return (int(m.group(1)), int(m.group(2)), int(m.group(3)),
+                m.group(4).strip()), out.stderr
 
-    def test_live_kernel_does_not_exempt_a_failure(self):
-        """内核腿还通也不能豁免 —— Claude 自己走的就是系统代理那条腿。
+    def test_probe_failure_with_healthy_guard_layer_is_evidence_only(self):
+        """核心回归(2026-12-16 03:35):采样三次全空,但保护层实测完好 → 不熔断。
 
-        v1.8.28 在这里 return 0(「不计失败」),实测把真故障免掉了:Claude 日志
-        `dialling wss://bridge... through the system's https proxy`。
+        那天本机 load 130~380,curl 三次超时(rc=28),内核侧 269/627ms 可达、
+        出口 IP 一直是 66.17.65.38。旧判据在这里 rc=2 把正在跑的会话关了。
         """
-        (rc, curls, kernels, _), err = self.run_cycle(ip="", kernel="257", claude_rc="1")
-        self.assertEqual(rc, 2, "系统代理腿三次都断就是断,不许豁免")
-        self.assertEqual(curls, 3, "三次都失败才该去问内核")
-        self.assertEqual(kernels, 1)
-        self.assertIn("内核通道可达", err)
+        (rc, curls, guards, reason), err = self.run_cycle(
+            curl_seq=["", "", ""], guard_rc=0, curl_rc=28)
+        self.assertEqual(rc, 0, "保护层完好就不是断")
+        self.assertEqual(curls, 3, "三次采样都失败才去问保护层")
+        self.assertEqual(guards, 1)
+        self.assertEqual(reason, "")
+        self.assertIn("保护层完好", err)
+        self.assertIn("记证据", err)
+        self.assertIn("curl:28/28/28(超时)", err, "退出码仍要进日志")
+        self.assertNotIn("判定断", err)
 
-    def test_one_curl_blip_is_retried_before_the_kernel(self):
-        """复检成功就是抖动:不该花钱问内核,更不该停。"""
-        (rc, curls, kernels, _), err = self.run_cycle(curl_seq=["", "66.17.65.38"],
-                                                   kernel_seq=[],
-                                                   watch_k4="v4:66.17.65.38")
+    def test_guard_failure_is_a_confirmed_outage(self):
+        """保护层也失效才是确认的断,原因带人话 + 保护层结论,不带 curl 数字。"""
+        (rc, curls, guards, reason), err = self.run_cycle(
+            curl_seq=["", "", ""], guard_rc=2,
+            guard_reason="TUN 网卡不在线", curl_rc=28)
+        self.assertEqual(rc, 2)
+        self.assertEqual((curls, guards), (3, 1))
+        self.assertEqual(reason, "超时，TUN 网卡不在线")
+        self.assertNotIn("curl", reason, "退出码只进日志")
+        self.assertIn("判定断", err)
+        self.assertIn("保护层失效", err)
+        self.assertIn("curl:28/28/28(超时)", err)
+
+    def test_kernel_outage_reason_is_the_kernel(self):
+        (rc, _, _, reason), err = self.run_cycle(
+            curl_seq=["", "", ""], guard_rc=2, guard_reason="Clash 内核也连不上")
+        self.assertEqual(rc, 2)
+        self.assertIn("Clash 内核也连不上", reason)
+        self.assertIn("保护层失效", err)
+
+    def test_one_curl_blip_is_retried_before_the_guard(self):
+        """复检成功就是抖动:不该花钱问保护层,更不该停。"""
+        (rc, curls, guards, _), err = self.run_cycle(
+            curl_seq=["", "66.17.65.38"], guard_rc=0, watch_k4="v4:66.17.65.38")
         self.assertEqual(rc, 0)
         self.assertEqual(curls, 2)
-        self.assertEqual(kernels, 0, "复检通过就不该碰内核通道")
-        self.assertNotIn("内核通道", err)
-
-    def test_kernel_second_shot_only_refines_the_reason(self):
-        """内核补刀通了也照样停,但它把原因写准(「代理配置挂了」不是「节点死了」)。"""
-        (rc, _, kernels, _), err = self.run_cycle(curl_seq=["", "", ""],
-                                               kernel_seq=["", "255"], claude_rc="1")
-        self.assertEqual(rc, 2)
-        self.assertEqual(kernels, 2)
-        self.assertIn("255", err)
-
-    def test_three_empty_probes_are_a_confirmed_outage(self):
-        (rc, curls, kernels, _), _ = self.run_cycle(curl_seq=["", "", ""],
-                                                 kernel_seq=["", ""], claude_rc="1")
-        self.assertEqual(rc, 2)
-        self.assertEqual((curls, kernels), (3, 2))
+        self.assertEqual(guards, 0, "复检通过就不该碰保护层")
+        self.assertNotIn("保护层", err)
 
     def test_third_probe_clears_a_self_healing_blip(self):
-        """前两探同处一个 1~2 秒 TLS 微窗口、第三探(隔 3 秒)通了 = 抖动,不熔断。
-
-        2026-12-14 的真事:两探相隔 1 秒,`curl:35/35(TLS 握手失败)`,熔断并撤掉守护;
-        紧接着 2 秒间隔连测 12 次全通。第三探就是为这种窗口加的。
-        """
-        (rc, curls, kernels, _), _ = self.run_cycle(curl_seq=["", "", "1.2.3.4"],
-                                                 kernel_seq=[],
-                                                 watch_k4="v4:1.2.3.4")
+        """前两探同处一个 1~2 秒 TLS 微窗口、第三探(隔 3 秒)通了 = 抖动,不熔断。"""
+        (rc, curls, guards, _), _ = self.run_cycle(
+            curl_seq=["", "", "1.2.3.4"], guard_rc=2, watch_k4="v4:1.2.3.4")
         self.assertEqual(rc, 0, "第三探通了就不该判断")
         self.assertEqual(curls, 3)
-        self.assertEqual(kernels, 0, "既然后来通了,更不该去问内核")
+        self.assertEqual(guards, 0, "既然后来通了,更不该去问保护层")
 
-    def test_claude_channels_are_asked_before_calling_it_an_outage(self):
-        """三次 trace 全空,但 Claude 自己的通道连得上 = 出口没断。
-
-        2026-12-14 实测:cloudflare trace 的 TLS 握手成段失败(rc=35)时,同一瞬间
-        经同一出口的 apple/明文 HTTP 都通;另一段里 api.anthropic.com 6s 超时,
-        而 trace 与 bridge 都通。每个目标各有各的抖动,拿一个跟 Claude 无关的目标
-        当唯一判据,熔断掐掉的是用户正在用的会话。
-        """
-        (rc, curls, kernels, claude), err = self.run_cycle(curl_seq=["", "", ""],
-                                                           kernel_seq=[], claude_rc="0")
-        self.assertEqual(rc, 0, "Claude 通道可达就不是断")
-        self.assertEqual(curls, 3)
-        self.assertEqual(claude, 1, "判死之前必须问一次 Claude 通道")
-        self.assertEqual(kernels, 0, "既然出口是通的,更不该去问内核")
-        self.assertIn("出口没断", err)
-
-    def test_claude_channels_down_too_is_still_an_outage(self):
-        """trace 三空 + Claude 两条通道都不通 = 确认的断,内核腿照旧只解释原因。"""
-        (rc, _, kernels, claude), err = self.run_cycle(curl_seq=["", "", ""],
-                                                       kernel_seq=["257"],
-                                                       claude_rc="1")
-        self.assertEqual(rc, 2)
-        self.assertEqual(claude, 1)
-        self.assertEqual(kernels, 1)
-        self.assertIn("内核通道可达", err)
-
-    def test_a_blip_round_never_asks_the_claude_channels(self):
-        """复检/第三探通了就结束,不该顺手多打两个请求。"""
-        (rc, curls, kernels, claude), _ = self.run_cycle(curl_seq=["", "1.2.3.4"],
-                                                         kernel_seq=[], watch_k4="v4:1.2.3.4")
+    def test_a_blip_round_never_consults_the_guard_layer(self):
+        (rc, _, guards, _), _ = self.run_cycle(
+            curl_seq=["", "1.2.3.4"], guard_rc=0, watch_k4="v4:1.2.3.4")
         self.assertEqual(rc, 0)
-        self.assertEqual(claude, 0, "抖动轮不该问 Claude 通道")
+        self.assertEqual(guards, 0, "抖动轮不该碰保护层")
 
     def test_live_kernel_does_not_hide_a_real_ip_change(self):
-        (rc, _, _, _), _ = self.run_cycle(curl_seq=["1.2.3.4"], kernel_seq=[])
-        self.assertEqual(rc, 1)
+        (rc, _, guards, _), _ = self.run_cycle(curl_seq=["1.2.3.4"], guard_rc=0)
+        self.assertEqual(rc, 1, "采到 IP 且与基线不同 = 出口变了,当场停")
+        self.assertEqual(guards, 0)
 
     def test_unchanged_ip_stays_ok(self):
-        (rc, _, _, _), _ = self.run_cycle(curl_seq=["old"], kernel_seq=[])
+        (rc, _, _, _), _ = self.run_cycle(curl_seq=["old"], guard_rc=2)
+        self.assertEqual(rc, 0, "采到一致的 IP 就不必问保护层,更不该熔断")
+
+
+class WatchGateProbeOnlyTests(unittest.TestCase):
+    """整轮 check 的失败原因里,怎么区分「探测项」和硬失败。"""
+
+    def run_gate(self, out_text, probe_lines):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "probe-fails"
+            f.write_text("".join(line + "\n" for line in probe_lines), encoding="utf-8")
+            script = (
+                'OUT=' + shell_quote(out_text) + '\n'
+                + 'F=' + shell_quote(str(f)) + '\n'
+                + extract("watch_check_probe_only") + '\n'
+                + 'watch_check_probe_only "$OUT" "$F"; echo "rc=$?"\n'
+            )
+            run = subprocess.run(["/bin/bash", "-c", script],
+                                 capture_output=True, text=True, timeout=20)
+            m = re.search(r"rc=(\d+)", run.stdout)
+            self.assertIsNotNone(m, run.stdout + run.stderr)
+            return int(m.group(1))
+
+    def test_probe_only_failure_is_soft(self):
+        rc = self.run_gate("FAIL:Anthropic生态不可达(000/401)",
+                           ["Anthropic生态不可达(000/401)"])
         self.assertEqual(rc, 0)
+
+    def test_mixed_failure_is_hard(self):
+        rc = self.run_gate("FAIL:Anthropic生态不可达(000/401);TUN网卡不在线(在客户端开启 TUN 模式)",
+                           ["Anthropic生态不可达(000/401)"])
+        self.assertEqual(rc, 1, "硬失败与探测项混在一起 = 按硬失败处理")
+
+    def test_missing_probe_file_is_hard(self):
+        script = (extract("watch_check_probe_only") + "\n"
+                  + 'watch_check_probe_only "FAIL:Anthropic生态不可达(000/401)" "/nonexistent/x"; echo rc=$?\n')
+        run = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
+        self.assertIn("rc=1", run.stdout, "没有分类文件时按硬失败处理(安全侧)")
+
+    def test_empty_failure_is_not_soft(self):
+        self.assertEqual(self.run_gate("FAIL:", []), 1)
+        self.assertEqual(self.run_gate("", []), 1)
+
+    def test_check_writes_probe_failures_to_the_side_file(self):
+        """check 自己把经 probe_failure 记下的条目写出去 —— 单一事实来源。"""
+        body = code_lines(function_body("check"))
+        self.assertIn("CLAUDE_SWITCHER_PROBE_FAILS", body)
+        self.assertIn("probefails", body)
+        self.assertIn('watch_check_probe_only', code_lines(function_body("watch")),
+                      "watch 要用它给整轮失败分类")
+        wbody = code_lines(function_body("watch"))
+        self.assertIn("CLAUDE_SWITCHER_PROBE_FAILS", wbody)
+        # 只有确认不是「纯探测项失败」才走到 WATCH_STOP。
+        stop = wbody.index('WATCH_STOP="运行中检查未通过')
+        self.assertIn("watch_check_probe_only", wbody[:stop])
 
 
 class KernelLegDisabledTests(unittest.TestCase):

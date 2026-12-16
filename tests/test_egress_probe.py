@@ -86,7 +86,7 @@ ip_purity() { echo 'ok|0|fixture||'; }
 ecology_probe_start() { ECOLOGY_PID=""; }
 ecology_probe_read() { ECO_CODE1="200:0.1"; ECO_CODE2="200:0.1"; }
 ecology_probe_discard() { :; }
-""" + extract_line("check_strict") + "\n" + extract("optional_failure") + "\n"
+""" + extract_line("check_strict") + "\n" + extract("optional_failure") + "\n" + extract("probe_failure") + "\n"
 
 
 class ProbeEgressTests(unittest.TestCase):
@@ -730,6 +730,129 @@ class TunStateTests(unittest.TestCase):
     def test_missing_tun_is_unknown(self):
         run = self.run_state('{"mode": "rule", "ipv6": false}')
         self.assertEqual(run.stdout.strip(), "unknown")
+
+
+class EcologyJointVerdictTests(unittest.TestCase):
+    """生态可达性的联合判定与重试(2026-12-16 04:27 误熔断的回归)。
+
+    旧判据是「两条探测任一 000 即不可达」。实际那次 claude.ai 单条 000(本机过载
+    时用户态 curl 被饿死),api.anthropic.com 回了 401 —— 不带凭据的 /v1/models
+    本来就是 401,那是可达。结果整轮 check 失败,守护把正在跑的会话关了。
+    现在:任一可达就算可达;000 先重试一次;两条都 000 才算不可达。
+    """
+
+    def run_check(self, eco_codes, strict="", probe_file=None):
+        override = (
+            'ecology_probe_read() { ECO_CODE1="%s"; ECO_CODE2="%s"; }\n' % eco_codes)
+        if strict:
+            override += 'CHECKS_STRICT="%s"\n' % strict
+        src = CHECK_HARNESS + override + \
+            "curl() { printf 'ip=198.51.100.2\\nloc=US\\n'; }\n" + \
+            IP_BASELINE_HELPERS + "\n" + PROBE_FN + "\n" + CHECK_FN + "\ncheck\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "Library" / "Logs").mkdir(parents=True, exist_ok=True)
+            env = dict(os.environ, HOME=tmp)
+            if probe_file is not None:
+                env["CLAUDE_SWITCHER_PROBE_FAILS"] = probe_file
+            return subprocess.run(["/bin/bash", "-c", src], env=env, cwd=tmp,
+                                  text=True, capture_output=True, timeout=60)
+
+    def test_single_endpoint_timeout_with_api_reachable_is_not_unreachable(self):
+        run = self.run_check(("000:0", "401:0.2"))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertNotIn("不可达", run.stdout)
+
+    def test_api_timeout_with_claude_ai_reachable_is_not_unreachable(self):
+        run = self.run_check(("200:0.3", "000:0"))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertNotIn("不可达", run.stdout)
+
+    def test_strict_baseline_still_needs_both_endpoints_down(self):
+        # 设成安全基线时语义不变:只有两条都 000 才拦。
+        run = self.run_check(("000:0", "401:0.2"), strict="生态可达性")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        both = self.run_check(("000:0", "000:0"), strict="生态可达性")
+        self.assertNotEqual(both.returncode, 0, both.stdout)
+        self.assertIn("不可达", both.stdout)
+
+    def test_check_reports_probe_failures_to_the_watch_side_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            side = str(Path(tmp) / "probe-fails")
+            run = self.run_check(("000:0", "000:0"), probe_file=side)
+            self.assertNotEqual(run.returncode, 0, run.stdout)
+            self.assertIn("Anthropic生态不可达(000/000)", run.stdout)
+            lines = Path(side).read_text(encoding="utf-8").splitlines()
+            self.assertIn("Anthropic生态不可达(000/000)", lines)
+            # 探测项之外没有别的条目:分类文件里不该混进硬失败。
+            self.assertFalse(any("TUN" in line or "内核" in line for line in lines), lines)
+
+    def test_check_writes_an_empty_side_file_for_hard_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            side = str(Path(tmp) / "probe-fails")
+            # 让 TUN 判失败(硬失败),生态可达:分类文件应为空。
+            src = CHECK_HARNESS + \
+                'tun_up() { return 1; }\n' + \
+                'ecology_probe_read() { ECO_CODE1="200:0.1"; ECO_CODE2="200:0.1"; }\n' + \
+                "curl() { printf 'ip=198.51.100.2\\nloc=US\\n'; }\n" + \
+                IP_BASELINE_HELPERS + "\n" + PROBE_FN + "\n" + CHECK_FN + "\ncheck\n"
+            env = dict(os.environ, HOME=tmp, CLAUDE_SWITCHER_PROBE_FAILS=side)
+            (Path(tmp) / "Library" / "Logs").mkdir(parents=True, exist_ok=True)
+            run = subprocess.run(["/bin/bash", "-c", src], env=env, cwd=tmp,
+                                 text=True, capture_output=True, timeout=60)
+            self.assertNotEqual(run.returncode, 0, run.stdout)
+            self.assertIn("TUN网卡不在线", run.stdout)
+            self.assertEqual(Path(side).read_text(encoding="utf-8").strip(), "")
+
+
+class EcologyProbeRetryTests(unittest.TestCase):
+    """单条生态探测的 000 重试与并发结果拼装。"""
+
+    def run_one(self, seq):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = (
+                'set -u\nTD=%s\n' % tmp +
+                'ECOLOGY_TIMEOUT=1; ECOLOGY_RETRY_GAP=0; ECOLOGY_RETRY_TIMEOUT=1\n'
+                'SEQ="' + " ".join(seq) + '"\n'
+                'nth() { echo "$1" | cut -d" " -f"$2"; }\n'
+                'bump() { local n; n=$(cat "$TD/c" 2>/dev/null || echo 0); n=$((n+1)); '
+                'echo "$n" > "$TD/c"; echo "$n"; }\n'
+                'curl() { local n v; n=$(bump); v=$(nth "$SEQ" "$n"); printf "%s" "$v"; }\n'
+                + extract("ecology_probe_one") + "\n"
+                + 'ecology_probe_one https://example.invalid/; echo "calls=$(cat "$TD/c")"\n'
+            )
+            run = subprocess.run(["/bin/bash", "-c", src], capture_output=True, text=True,
+                                 timeout=20, env=dict(os.environ, LC_ALL="C"))
+        return run
+
+    def test_success_does_not_retry(self):
+        run = self.run_one(["401:0.12"])
+        self.assertEqual(run.stdout.strip().splitlines(), ["401:0.12", "calls=1"])
+
+    def test_zero_is_retried_once_and_can_recover(self):
+        run = self.run_one(["000:0", "200:0.25"])
+        self.assertEqual(run.stdout.strip().splitlines(), ["200:0.25", "calls=2"])
+
+    def test_zero_twice_stays_zero(self):
+        run = self.run_one(["000:0", "000:0"])
+        self.assertEqual(run.stdout.strip().splitlines(), ["000:0", "calls=2"])
+
+    def test_probe_start_runs_both_endpoints_in_parallel(self):
+        # 两条并发、结果按 claude.ai / api 的固定顺序拼成两行。
+        with tempfile.TemporaryDirectory() as tmp:
+            src = (
+                'set -u\nTMPDIR=%s\n' % tmp +
+                'ECOLOGY_TIMEOUT=1; ECOLOGY_RETRY_GAP=0; ECOLOGY_RETRY_TIMEOUT=1\n'
+                'curl() { case "$*" in *claude.ai*) printf "200:0.11" ;; '
+                '*api.anthropic.com*) printf "401:0.22" ;; esac; }\n'
+                + extract("ecology_probe_one") + "\n"
+                + extract("ecology_probe_start") + "\n"
+                + extract("ecology_probe_read") + "\n"
+                + 'ecology_probe_start; ecology_probe_read\n'
+                + 'echo "c1=$ECO_CODE1 c2=$ECO_CODE2"\n'
+            )
+            run = subprocess.run(["/bin/bash", "-c", src], capture_output=True, text=True,
+                                 timeout=20, env=dict(os.environ, LC_ALL="C"))
+        self.assertIn("c1=200:0.11 c2=401:0.22", run.stdout, run.stdout + run.stderr)
 
 
 if __name__ == "__main__":

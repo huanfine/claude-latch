@@ -40,17 +40,19 @@ class WatchCycleTests(unittest.TestCase):
     def run_cycles(self, ips, kernel=""):
         """按顺序喂一串出口 IP,返回每一轮的 (rc, stop 文案)。
 
-        kernel 是「内核那条腿」的桩:返回空 = 内核通道也不可达(默认),
-        给了毫秒数 = 内核说出口还活着。两条腿的判据在 test_watch_probe.py 里细测,
-        这里只保证 watch 的撤停语义没被双通道改掉。
+        kernel 是「保护层实测」的桩:返回空 = 保护层也失效(默认),
+        给了毫秒数 = 保护层完好(内核可达)。判据细节在 test_watch_probe.py 里测,
+        这里只保证 watch 的撤停语义没被新判据改掉。
         """
-        code = 'set -u\nWATCH_K4=""; WATCH_K6=""; WATCH_STOP=""\n'
-        code += "WATCH_PROBE_TIMEOUT=10; WATCH_PROBE_RETRY_TIMEOUT=6; WATCH_CONFIRM_GAP=0; WATCH_CONFIRM_GAP2=0; WATCH_EXIT_TIMEOUT_MS=6000; WATCH_EXIT_RETRY_MS=3000\n"
+        code = 'set -u\nWATCH_K4=""; WATCH_K6=""; WATCH_STOP=""; WATCH_MISS_REASON=""\n'
+        code += "WATCH_PROBE_TIMEOUT=10; WATCH_PROBE_RETRY_TIMEOUT=6; WATCH_CONFIRM_GAP=0; WATCH_CONFIRM_GAP2=0\n"
         code += 'watch_log() { :; }\n'
+        code += 'watch_curl_why() { echo x; }; watch_curl_note() { echo note; }; watch_curl_plain() { echo 超时; }\n'
         code += 'curl() { [ -n "$NEXT_IP" ] && printf "ip=%s\\nloc=US\\n" "$NEXT_IP"; }\n'
-        code += ('watch_exit_alive() {\n'
-                 '    [ -n "' + kernel + '" ] || return 1\n'
-                 '    echo "' + kernel + '"\n'
+        code += ('watch_guard_layer() {\n'
+                 '    WATCH_GUARD_REASON="Clash 内核也连不上"; WATCH_GUARD_MS=""\n'
+                 '    [ -n "' + kernel + '" ] || return 2\n'
+                 '    WATCH_GUARD_MS="' + kernel + '"; return 0\n'
                  '}\n')
         code += helper("watch_probe_ip") + "\n" + helper("ip_key") + "\n" + helper("ip_show") + "\n" + helper("watch_cycle") + "\n"
         for ip in ips:
@@ -92,10 +94,15 @@ class WatchCycleTests(unittest.TestCase):
         self.assertIn("IPv6", result[1][1])
 
     def test_probe_failure_does_not_stop_immediately(self):
-        """一次网络抖动不能当断网:复检+内核确认都空才返回 2,由调用方立刻熔断。"""
+        """采样失败本身不熔断:复检+保护层都判死才返回 2,由调用方立刻熔断。"""
         result = self.run_cycles(["203.0.113.7", "", "203.0.113.7"])
         self.assertEqual([rc for rc, _ in result], [0, 2, 0])
         self.assertEqual(result[1][1], "")
+
+    def test_probe_failure_with_a_healthy_guard_layer_keeps_going(self):
+        """采样失败但保护层完好(2026-12-16 过载误杀)= 记证据,不返回 2。"""
+        result = self.run_cycles(["203.0.113.7", "", "203.0.113.7"], kernel="257")
+        self.assertEqual([rc for rc, _ in result], [0, 0, 0])
 
 
 class WatchLockTests(unittest.TestCase):
