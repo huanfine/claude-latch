@@ -210,7 +210,7 @@ Releases that change only the core can use `scripts/upgrade-core.sh`; releases t
 
 After startup the app checks both channels and opens the Version Update panel when either has a new version: one row per channel, each with an "update available / up to date / check failed" badge and version, with the raw output folded under "Technical details".
 
-**Update now** updates the core first, then downloads, verifies, and atomically replaces the app; the primary button then becomes **Relaunch app**. Quitting is blocked during an update, and checks, repairs, and account switches are paused. The app is never force-killed — **the new UI appears only after a restart**.
+**Update now** updates the core first, then downloads, verifies, and atomically replaces the app, and **relaunches itself** to show the new UI. Quitting is blocked during an update, and checks, repairs, and account switches are paused. Old versions whose "Relaunch app" button did nothing are handled too: after replacing the bundle, the updated core terminates the old process and opens the new app automatically (manual `update-app` in a terminal and the background channel never kill a running app; the new version appears on next launch).
 
 **Background app updates** in Settings controls only the 12-hour install channel; with it off, the startup prompt and manual updates still work. `touch ~/.claude-switcher/update-hold` pauses only the background channel too.
 

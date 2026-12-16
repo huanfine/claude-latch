@@ -43,8 +43,12 @@ def extract_constants():
     return "\n".join(lines)
 
 
-def make_fake_app(dst: Path, version: str) -> None:
-    """造一个最小但可过 codesign/plutil 自检的 bundle。"""
+def make_fake_app(dst: Path, version: str, auto_relaunch: bool = False) -> None:
+    """造一个最小但可过 codesign/plutil 自检的 bundle。
+
+    auto_relaunch=True 模拟带 ClaudeSwitcherAutoRelaunch 标记的新版 App
+    （performUpdate 成功后自己调 relaunchApp）；默认 False 模拟旧版 App。
+    """
     bin_dir = dst / "Contents/MacOS"
     bin_dir.mkdir(parents=True)
     (dst / "Contents/Resources").mkdir()
@@ -56,6 +60,8 @@ def make_fake_app(dst: Path, version: str) -> None:
         "CFBundleVersion": version,
         "LSUIElement": True,
     }
+    if auto_relaunch:
+        info["ClaudeSwitcherAutoRelaunch"] = True
     with open(dst / "Contents/Info.plist", "wb") as f:
         plistlib.dump(info, f)
     exe = bin_dir / "ClaudeSwitcher"
@@ -152,6 +158,8 @@ curl() {{
             extract("app_auto_update_enabled"),
             extract("app_update_busy"),
             extract("app_sync_version_txt"),
+            extract("app_parent_gui_pid"),
+            extract("app_schedule_relaunch"),
             extract("app_self_update"),
             # busy guard 读真实进程表(隔离 HOME 隔离不了它),默认在函数定义
             # 之后桩成「不忙」;busy 用例传 busy_stub=False 走真 pgrep + 假进程。
@@ -251,6 +259,132 @@ curl() {{
         # 备份清理:成功后不得残留 .old-*
         leftovers = list(self.apps_dir.glob("Claude 环境检查器.app.old-*"))
         self.assertEqual(leftovers, [], "成功换装后旧 bundle 备份应被清理")
+
+    def test_full_swap_from_old_gui_schedules_relaunch(self):
+        """旧版 App 的 relaunchApp() 改不到：换装成功后由新核心接手重启。"""
+        zip_path, sums = self._prepare_release_zip("9.9.9")
+        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "1.0.0")
+        run = self.run_harness(
+            'ps() { case "$*" in '
+            '"-p $PPID -o comm=") echo "/Volumes/Fake/Claude 环境检查器.app/Contents/MacOS/ClaudeSwitcher" ;; '
+            '*) echo "" ;; esac; }; '
+            'app_schedule_relaunch() { echo "SCHEDULED pid=$1 bundle=$2 log=$3"; }; '
+            'app_self_update "manual"; echo "rc=$?"',
+            zip_path=zip_path, sums=sums, remote_version="9.9.9")
+        self.assertIn("rc=0", run.stdout, run.stderr[-500:])
+        self.assertIn("正在自动重启 App 到新版", run.stdout)
+        self.assertIn("SCHEDULED pid=", run.stdout, "旧 App 必须交给核心 helper 重启")
+        self.assertIn("bundle=" + str(self.apps_dir / "Claude 环境检查器.app"), run.stdout)
+        self.assertIn("log=" + str(self.base / "update.log"), run.stdout)
+        with open(self.apps_dir / "Claude 环境检查器.app/Contents/Info.plist", "rb") as f:
+            self.assertEqual(plistlib.load(f)["CFBundleShortVersionString"], "9.9.9")
+
+    def test_full_swap_from_new_gui_does_not_double_relaunch(self):
+        """新版 App 自己会调 relaunchApp()：核心不得再派第二个 helper 抢着 open。"""
+        zip_path, sums = self._prepare_release_zip("9.9.9")
+        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "1.0.0",
+                      auto_relaunch=True)
+        run = self.run_harness(
+            'ps() { case "$*" in '
+            '"-p $PPID -o comm=") echo "/Volumes/Fake/Claude 环境检查器.app/Contents/MacOS/ClaudeSwitcher" ;; '
+            '*) echo "" ;; esac; }; '
+            'app_schedule_relaunch() { echo "SHOULD_NOT_SCHEDULE"; }; '
+            'app_self_update "manual"; echo "rc=$?"',
+            zip_path=zip_path, sums=sums, remote_version="9.9.9")
+        self.assertIn("rc=0", run.stdout, run.stderr[-500:])
+        self.assertIn("正在自动重启 App 到新版", run.stdout)
+        self.assertNotIn("SHOULD_NOT_SCHEDULE", run.stdout,
+                         "带标记的新版 App 会自己重启，核心重复调度会多开一个 helper")
+
+    def test_terminal_update_app_does_not_autorestart(self):
+        """终端/LaunchAgent 跑 update-app：没有父 App 可重启，也不该猜。"""
+        zip_path, sums = self._prepare_release_zip("9.9.9")
+        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "1.0.0")
+        run = self.run_harness(
+            'ps() { case "$*" in "-p $PPID -o comm=") echo "/bin/zsh" ;; '
+            '"-p $PPID -o ppid=") echo "1" ;; *) echo "" ;; esac; }; '
+            'app_schedule_relaunch() { echo "SHOULD_NOT_SCHEDULE"; }; '
+            'app_self_update "manual"; echo "rc=$?"',
+            zip_path=zip_path, sums=sums, remote_version="9.9.9")
+        self.assertIn("rc=0", run.stdout, run.stderr[-500:])
+        self.assertNotIn("SHOULD_NOT_SCHEDULE", run.stdout)
+        self.assertIn("重新启动 App 后生效", run.stdout)
+
+    def test_parent_gui_detection_scans_ancestors(self):
+        """App 直接起 bash 时父进程就是 ClaudeSwitcher；隔一层包装也认得出。"""
+        run = self.run_harness(
+            'ps() { case "$*" in '
+            '"-p $PPID -o comm=") echo "/Volumes/Fake/Claude 环境检查器.app/Contents/MacOS/ClaudeSwitcher" ;; '
+            '*) echo "" ;; esac; }; '
+            'got=$(app_parent_gui_pid) && echo "found=$got" || echo "miss"')
+        self.assertRegex(run.stdout, r"found=\d+")
+        self.assertNotIn("miss", run.stdout)
+        run = self.run_harness(
+            'ps() { case "$*" in '
+            '"-p $PPID -o comm=") echo "/bin/zsh" ;; '
+            '"-p $PPID -o ppid=") echo "777" ;; '
+            '"-p 777 -o comm=") echo "/Volumes/Fake/Claude 环境检查器.app/Contents/MacOS/ClaudeSwitcher" ;; '
+            '*) echo "" ;; esac; }; '
+            'got=$(app_parent_gui_pid) && echo "found=$got" || echo "miss"')
+        self.assertIn("found=777", run.stdout)
+        run = self.run_harness(
+            'ps() { case "$*" in '
+            '"-p $PPID -o comm=") echo "/bin/zsh" ;; '
+            '"-p $PPID -o ppid=") echo "1" ;; *) echo "" ;; esac; }; '
+            'app_parent_gui_pid >/dev/null && echo "found" || echo "miss"')
+        self.assertIn("miss", run.stdout)
+
+    def test_schedule_relaunch_kills_old_pid_and_opens_new_bundle(self):
+        """helper 端到端：等脚本返回 → SIGTERM 旧进程 → open 新包 → 写 update.log。"""
+        import time
+        bundle = self.apps_dir / "Claude 环境检查器.app"
+        bundle.mkdir()
+        open_log = Path(self.tmp) / "open-args"
+        fake_open = Path(self.tmp) / "fake-open"
+        fake_open.write_text('#!/bin/bash\nprintf "%s" "$1" > "%s"\nexit 0\n'
+                             % ("%s", open_log), encoding="utf-8")
+        fake_open.chmod(0o755)
+        # 让 sleep 由中间 shell 拉起后脱离，父进程退出后由 launchd 收尸，
+        # 否则它是 Python 的子进程，kill -0 看到的会是僵尸而不是 ESRCH。
+        old_pid = int(subprocess.check_output(
+            ["/bin/sh", "-c", "/bin/sleep 30 >/dev/null 2>&1 & echo $!"],
+            text=True).strip())
+        log = self.base / "update.log"
+        script = "\n".join([
+            "set -u",
+            extract("app_schedule_relaunch"),
+            'app_schedule_relaunch "$1" "$2" "$3"',
+        ])
+        env = dict(os.environ, CLAUDE_SWITCHER_OPEN_BIN=str(fake_open))
+        env.pop("PYTHONPATH", None)
+        try:
+            subprocess.run(["/bin/bash", "-c", script, "cs-test",
+                            str(old_pid), str(bundle), str(log)],
+                           env=env, text=True, capture_output=True, timeout=10,
+                           check=True)
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                if log.exists() and "已重新打开 App" in log.read_text(encoding="utf-8"):
+                    break
+                time.sleep(0.1)
+            text = log.read_text(encoding="utf-8") if log.exists() else ""
+            self.assertIn("旧 App 已退出，正在打开新版", text)
+            self.assertIn("已重新打开 App", text)
+            self.assertNotIn("失败", text)
+            self.assertEqual(open_log.read_text(encoding="utf-8"), str(bundle))
+            with self.assertRaises(ProcessLookupError):
+                os.kill(old_pid, 0)
+        finally:
+            try:
+                os.kill(old_pid, 9)
+            except ProcessLookupError:
+                pass
+
+    def test_app_bundle_templates_carry_auto_relaunch_marker(self):
+        """打包脚本与安装器现场编译的 App 都必须带标记，否则新 App 会被当旧 App。"""
+        for rel in ("scripts/package-macos.sh", "installer/安装.command"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("<key>ClaudeSwitcherAutoRelaunch</key><true/>", text, rel)
 
     def test_bad_zip_two_fails_keeps_old_bundle(self):
         zip_path, sums = self._prepare_release_zip("9.9.9")

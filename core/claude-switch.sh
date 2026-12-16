@@ -7244,6 +7244,9 @@ APP_UPDATE_MIN_DISK_MB=500    # 发版包 + 解压 + 旧版备份的余量
 APP_UPDATE_FAIL_LIMIT=2       # 连续失败到该次数即熔断,防止发版事故反复重试
 APP_UPDATE_FAILS="$BASE/app-update-fails"
 APP_UPDATE_DISABLED="$BASE/app-update-disabled"
+# 新版 App 的 Info.plist 标记:performUpdate 成功后自己调 relaunchApp()。
+# 旧 App 没有这个标记,内存里跑的是旧 relaunchApp(),由新核心在换装后接手重启。
+APP_UPDATE_AUTO_RELAUNCH_KEY="ClaudeSwitcherAutoRelaunch"
 
 app_find_bundle() {
     # 按序探测已装 App;输出路径,找不到返回非 0(明确报错,不猜)
@@ -7320,6 +7323,62 @@ app_sync_version_txt() {
     esac
     printf '%s\n' "$ver" > "$BASE/version.txt"
     chmod 600 "$BASE/version.txt" 2>/dev/null
+}
+
+app_parent_gui_pid() {
+    # 输出拉起本脚本的界面 App 进程 pid;终端 / LaunchAgent 直接调用返回非 0。
+    # App 用 Process 直接起 `/bin/bash core ...`,父进程的可执行名即 ClaudeSwitcher;
+    # 最多向上看 3 层(容忍包一层包装脚本),只认 basename,不猜无关进程。
+    local p="${PPID:-}" i=0 comm
+    [ -n "$p" ] || return 1
+    while [ "$i" -lt 3 ] && [ -n "$p" ] && [ "$p" -gt 1 ]; do
+        comm=$(ps -p "$p" -o comm= 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+        case "${comm##*/}" in
+            ClaudeSwitcher) printf '%s\n' "$p"; return 0 ;;
+        esac
+        p=$(ps -p "$p" -o ppid= 2>/dev/null | tr -d '[:space:]')
+        case "$p" in ''|*[!0-9]*) return 1 ;; esac
+        i=$((i+1))
+    done
+    return 1
+}
+
+app_schedule_relaunch() {
+    # 更新装好后由新核心接手重启旧 App:旧 App 内存里是旧 relaunchApp(),改不到它。
+    # argv: old_pid bundle_path log_path
+    # 后台 helper 等脚本返回(1s)→ SIGTERM 旧 pid → 3s 不退升级 SIGKILL → open 新包(重试 5 次)。
+    # 每条结局写 update.log 的 `自动重启:` 行;stdio 全重定向,不占 App 的捕获管道。
+    local pid="$1" bundle="$2" log="$3"
+    local open_bin="${CLAUDE_SWITCHER_OPEN_BIN:-/usr/bin/open}"
+    /usr/bin/nohup /bin/sh -c '
+        pid="$1"; bundle="$2"; logf="$3"; open_bin="$4"
+        log() { printf "# %s 自动重启:%s\n" "$(date "+%Y-%m-%d %H:%M:%S")" "$1" >> "$logf"; }
+        sleep 1
+        if kill -0 "$pid" 2>/dev/null; then
+            kill -TERM "$pid" 2>/dev/null
+            i=0
+            while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 30 ]; do i=$((i+1)); sleep 0.1; done
+            if kill -0 "$pid" 2>/dev/null; then
+                kill -KILL "$pid" 2>/dev/null
+                i=0
+                while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 20 ]; do i=$((i+1)); sleep 0.1; done
+            fi
+        fi
+        if kill -0 "$pid" 2>/dev/null; then
+            log "失败:旧 App 进程无法结束"
+            exit 1
+        fi
+        log "旧 App 已退出，正在打开新版"
+        n=0
+        while [ "$n" -lt 5 ]; do
+            n=$((n+1))
+            if "$open_bin" "$bundle"; then log "已重新打开 App"; exit 0; fi
+            sleep 1
+        done
+        log "失败:open 五次都没成功 ($bundle)"
+        exit 1
+    ' sh "$pid" "$bundle" "$log" "$open_bin" >/dev/null 2>&1 </dev/null &
+    disown 2>/dev/null || true
 }
 
 app_self_update() {
@@ -7428,6 +7487,15 @@ app_self_update() {
     # 下载通道会带 quarantine 属性,不清掉会撞 Gatekeeper(与安装器同一做法)
     xattr -dr com.apple.quarantine "$tmpd/unzipped/$APP_BUNDLE_NAME" 2>/dev/null
 
+    # 旧 App(无 ClaudeSwitcherAutoRelaunch 标记)的 relaunchApp() 在内存里改不到,
+    # 换装成功后由新核心接手重启;新版 App 自己会调 relaunchApp(),核心只报状态。
+    local gui_pid="" old_auto=0
+    gui_pid=$(app_parent_gui_pid 2>/dev/null || true)
+    if [ -n "$gui_pid" ] && plutil -extract "$APP_UPDATE_AUTO_RELAUNCH_KEY" raw \
+        "$bundle/Contents/Info.plist" >/dev/null 2>&1; then
+        old_auto=1
+    fi
+
     # 原子换装:同卷 rename × 2,任何时刻都存在完整可启动的 bundle
     local oldb="$bundle.old-$$"
     if ! mv "$bundle" "$oldb" 2>/dev/null; then
@@ -7470,7 +7538,14 @@ app_self_update() {
     rm -f "$APP_UPDATE_DISABLED"
     printf '%s\n' "$remote_ver" > "$BASE/version.txt"
     chmod 600 "$BASE/version.txt" 2>/dev/null
-    echo "OK:App 已更新到 $remote_ver;正在运行的还是旧界面,下次启动即新版"
+    if [ -n "$gui_pid" ] && [ "$old_auto" -eq 0 ]; then
+        app_schedule_relaunch "$gui_pid" "$bundle" "$BASE/update.log"
+    fi
+    if [ -n "$gui_pid" ]; then
+        echo "OK:App 已更新到 $remote_ver;正在自动重启 App 到新版"
+    else
+        echo "OK:App 已更新到 $remote_ver;重新启动 App 后生效"
+    fi
     return 0
 }
 

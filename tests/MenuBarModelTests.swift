@@ -92,7 +92,7 @@ private final class Fixture {
             if [ -f "$root/update-output" ]; then cat "$root/update-output"; else echo 'OK:更新完成'; fi
             result update ;;
           update-app) delay update-app
-            if [ -f "$root/update-app-output" ]; then cat "$root/update-app-output"; else echo 'OK:App 已更新到 9.9.9;下次启动即新版'; fi
+            if [ -f "$root/update-app-output" ]; then cat "$root/update-app-output"; else echo 'OK:App 已更新到 9.9.9;正在自动重启 App 到新版'; fi
             result update-app ;;
           fingerprint) delay fingerprint; echo 'GPU=ok:演示设备' ;;
           watch)
@@ -200,8 +200,18 @@ private final class Fixture {
         model.nodeHealthPath = root.appendingPathComponent("node-health.txt").path
         // 更新通道指纹同理:不让测试读到真实 ~/.claude-switcher/core-updated。
         model.coreUpdateMarkerPath = root.appendingPathComponent("core-updated").path
+        // 更新装好后 UI 会自动调 relaunchApp()；单测绝不能真派 helper 把测试进程杀掉，
+        // 只记一笔请求，由场景断言「该重启的重启了、不该重启的没重启」。
+        model.relaunchHook = { [weak self] in
+            guard let self = self else { return }
+            try? self.write("relaunch-requested", "1")
+        }
         VM.checksUpdatesOnStart = false
         return model
+    }
+
+    func relaunchRequested() -> Bool {
+        FileManager.default.fileExists(atPath: root.appendingPathComponent("relaunch-requested").path)
     }
 
     func missingCoreVM(installer: URL?) -> VM {
@@ -388,6 +398,8 @@ struct MenuBarModelTests {
                 try expect(vm.updateNeedsRestart, "核心更新完成仍需要重启让守护换用新核心")
                 try expect(vm.updateText.contains("核心已更新") && !vm.updateText.contains("更新完成"),
                            "App 没换时不能说「更新完成」，实际 \(vm.updateText)")
+                try expect(vm.updateText.contains("正在重新启动 App"), "核心更新后也要自动重启，实际 \(vm.updateText)")
+                try expect(f.relaunchRequested(), "核心更新后必须自动请求重启")
             case "manual_update_with_nothing_changed_needs_no_restart":
                 // 检查之后远端变了/退回：两路都回「已是最新」= 什么也没装，不该骗用户去重启。
                 try f.write("update-check-output", "UPDATE_AVAILABLE=1\nCORE_UPDATE=available\nAPP_UPDATE=current\n")
@@ -398,6 +410,7 @@ struct MenuBarModelTests {
                 try spin { !vm.updating }
                 try expect(!vm.updateNeedsRestart, "什么都没更新时不得亮「重新启动 App」")
                 try expect(vm.updateText.contains("无需重新启动"), "要说明不用重启，实际 \(vm.updateText)")
+                try expect(!f.relaunchRequested(), "什么都没更新时不得自动重启")
                 try expect(vm.updateCoreState == "current" && vm.updateAppState == "current",
                            "两路都应标为已是最新")
             case "local_ahead_core_is_not_an_update":
@@ -452,11 +465,12 @@ struct MenuBarModelTests {
                 let actions = f.calls.filter { $0 == "update" || $0 == "update-app" || $0 == "update-check" }
                 try expect(actions == ["update-check", "update", "update-app"],
                            "点击更新必须依次更新核心和 App，实际 \(actions)")
-                // 文案从「重启后生效」改成「重新启动 App 后生效」：原来说「重启」
-                // 既可能指 Claude 也可能指本应用，实测用户分不清（2026-12-13）。
-                try expect(!vm.updateAvailable && vm.updateText.contains("重新启动 App 后生效"),
-                           "成功后要清除新版状态并说明生效时机，实际 \(vm.updateText)")
-                try expect(vm.updateNeedsRestart, "成功后主按钮应切到「重新启动 App」")
+                // 装完由界面自己发起重启：不再停在「重新启动 App 后生效」等用户
+                // 再点一次（2026-12-16 第三方机器实测旧界面点了没反应）。
+                try expect(!vm.updateAvailable && vm.updateText.contains("正在重新启动 App"),
+                           "成功后要清除新版状态并自动重启，实际 \(vm.updateText)")
+                try expect(vm.updateNeedsRestart, "自动重启请求发出后仍保留兜底主按钮")
+                try expect(f.relaunchRequested(), "更新成功后必须自动请求重启")
             case "manual_update_core_failure_stops_app":
                 try f.write("update-output", "FAIL:下载或解压失败(网络问题,稍后再试)")
                 try f.write("update-exit", "1")

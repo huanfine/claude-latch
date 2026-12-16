@@ -538,10 +538,14 @@ final class VM: ObservableObject {
     @Published private(set) var updateAppState = ""
     @Published private(set) var updateAppLocal = ""
     @Published private(set) var updateAppRemote = ""
-    /// 更新已成功、只差重启生效。主按钮据此从「立即更新」换成「重新启动 App」。
+    /// 更新已成功、正在自动重启生效。重启失败被退出守卫拦下时保留主按钮兜底。
     @Published private(set) var updateNeedsRestart = false
     /// 正在重新启动自己：`relaunchApp()` 置真后退出守卫必须放行。
     @Published private(set) var relaunching = false
+    #if CLAUDE_SWITCHER_TESTS
+    /// 测试缝：更新成功后会自动调 `relaunchApp()`（会杀陈旧进程），单测必须拦下来只记一笔。
+    var relaunchHook: (() -> Void)?
+    #endif
     /// update-check / update / update-app 的原始输出，只放进「技术细节」。
     @Published private(set) var updateLog = ""
     /// 上次自动更新被回滚的痕迹(核心写 ~/.claude-switcher/update-rollback.txt,
@@ -2892,13 +2896,28 @@ final class VM: ObservableObject {
                 }
                 self.updateNeedsRestart = true
                 if appUpdated {
-                    self.updateText = "更新完成，重新启动 App 后生效"
+                    self.updateText = "更新完成，正在重新启动 App…"
                 } else {
                     // App 没换：说「新版本已安装」会让人以为界面也会变，实际只有核心换了。
-                    self.updateText = "核心已更新，重新启动 App 后生效（界面 App 已是最新）"
+                    self.updateText = "核心已更新，正在重新启动 App…"
                 }
+                // 装完就自己重启，不再让用户多点一次「重新启动 App」。
+                self.requestRelaunchAfterUpdate()
             }
         }
+    }
+
+    /// 更新装好后自动重启，用户不需要再点按钮。
+    /// 旧版 App（无 ClaudeSwitcherAutoRelaunch 标记）由新核心的 helper 接手；
+    /// 新版 App 走这里自己调 `relaunchApp()`。测试注入 hook 拦住真实退出。
+    private func requestRelaunchAfterUpdate() {
+        #if CLAUDE_SWITCHER_TESTS
+        if let hook = relaunchHook {
+            hook()
+            return
+        }
+        #endif
+        relaunchApp()
     }
 
     /// 更新换装完成后重开自己。新 App 已经落到磁盘上，当前进程仍是旧界面。
@@ -6041,7 +6060,8 @@ struct UpdateSheet: View {
 
     private var headline: String {
         if vm.updating { return "正在安全更新，请勿关闭 App" }
-        if vm.updateNeedsRestart { return "更新已安装，重新启动 App 后生效" }
+        if vm.relaunching { return "正在重新启动 App…" }
+        if vm.updateNeedsRestart { return "更新已安装，正在重新启动 App…" }
         if vm.checkingUpdate { return "正在对照远端版本…" }
         if vm.updateAvailable { return "发现可用更新" }
         if vm.updateCoreState.isEmpty && vm.updateAppState.isEmpty { return "检查核心脚本与界面 App 的版本" }

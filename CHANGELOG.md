@@ -4,6 +4,29 @@
 每条都注明**触发条件 / 影响组件 / 根因**，方便日后判断「这条改动到底动了什么」。
 更细的工程依据（代码位置、实测命令、负例对照）在 [AGENTS.md](AGENTS.md)。
 
+## v1.8.34-dev（2026-12-16）
+
+**更新装完自动重启，不再让用户在旧界面里点第二次**。第三方机器实测：旧版本 App（≤1.8.26）里点「立即更新」成功后，按面板提示点「重新启动 App」毫无反应；只能手动从菜单退出再打开。根因：旧 App 内存里跑的是旧 `relaunchApp()`（没有 `relaunching` 放行 / 兜底 `exit(0)` / 日志），`NSApp.terminate` 被退出守卫取消后 helper 空等超时静默退出；更新核心只改磁盘文件，改不到正在运行的界面代码。修复只落在「换装成功后怎么重启」这一条链路，不改变换装校验、熔断与失败回滚。
+
+### 修复
+
+- **旧 App：换装成功后由新核心接手重启**
+  影响组件：`core/claude-switch.sh`（新增 `app_parent_gui_pid` 沿 `ps -p <pid> -o comm=` 最多向上 3 层识别父进程 basename 为 `ClaudeSwitcher` 的界面 App，终端 / LaunchAgent 调用返回非 0；新增 `app_schedule_relaunch` 派 detached helper：等 1s → `SIGTERM` 旧 App pid → 3s 不退升级 `SIGKILL` → 用 `open`（无 `-n`）重试 5 次打开新 bundle，每条结局写 `update.log` 的 `# 时间 自动重启:…` 行；`app_self_update` 换装自检通过、清完备份后，仅当调用方是旧 App（Info.plist 无 `ClaudeSwitcherAutoRelaunch` 标记）才调度）。更新顺序仍是 `update` → `update-app`，`update-app` 跑的是刚更新完的新核心，所以从任意旧版直接升级都带这段接管逻辑。
+  触发条件：旧版 App 点「立即更新」成功，旧进程不会自己退出。
+  行为：成功输出改为 `OK:App 已更新到 <ver>;正在自动重启 App 到新版`（仍保留 `OK:App 已更新` 前缀，旧 App 的完成判定照旧）；约 1 秒后旧进程被结束、新 App 启动并走正常启动检查。终端手动 `update-app` / LaunchAgent `--auto` 不重启任何 App（没有父 App 或父进程不是 `ClaudeSwitcher`）。
+  负例：`tests/test_app_update.py`（`test_full_swap_from_old_gui_schedules_relaunch` 断言调度父 pid / 新 bundle / `update.log`；`test_terminal_update_app_does_not_autorestart` 断言终端调用不调度；`test_parent_gui_detection_scans_ancestors` 覆盖直连、隔一层包装、非 App 三种；`test_schedule_relaunch_kills_old_pid_and_opens_new_bundle` 真起孤儿进程验证 helper 杀旧 pid、调用 open、写日志）。
+
+- **新版 App：更新成功后自己发起重启，不再停在「重新启动 App」按钮**
+  影响组件：`app/main.swift`（`performUpdate()` 成功后 `requestRelaunchAfterUpdate()` 自动调 `relaunchApp()`，文案改为「更新完成，正在重新启动 App…」/「核心已更新，正在重新启动 App…」；`UpdateSheet` 标题在 `relaunching` 时显示「正在重新启动 App…」，`updateNeedsRestart` 时显示「更新已安装，正在重新启动 App…」；保留 `updateNeedsRestart` 主按钮作为 `canQuit` 不允许或自动重启失败时的兜底；`#if CLAUDE_SWITCHER_TESTS` 增加 `relaunchHook` 防单测真退出）。
+  触发条件：新版 App 更新核心或 App 成功后仍要用户再点一次「重新启动 App」，且从旧版更新时旧界面根本点不动。
+  行为：核心或 App 任一确实安装成功 → 自动重启；两路都「已是最新」仍不重启、`updateNeedsRestart=false` 并提示「无需重新启动」。
+  负例：`tests/MenuBarModelTests.swift`（`manual_update_runs_core_then_app`、`manual_update_core_only_is_honest_about_app` 断言自动请求重启；`manual_update_with_nothing_changed_needs_no_restart` 断言不请求；`test_app_update.py::test_relaunch_*` 保持原有不 `open -n` / 重试 / 日志 / 超时兜底约束）。
+
+- **新版 App 标记 + 双重调度防护**
+  影响组件：`scripts/package-macos.sh`、`installer/安装.command`（Info.plist 写入 `<key>ClaudeSwitcherAutoRelaunch</key><true/>`）、`core/claude-switch.sh`（换装前读旧 bundle 标记：带标记则新版 App 自己会调用 `relaunchApp()`，核心不重复派 helper；不带标记才由核心接管）、`scripts/release-check.sh`（随包 App 的 Info.plist 必须带该标记为 true，缺了就 fail）。
+  触发条件：新版 App 更新时若核心和 App 各自派一个重启 helper，会同时 `open` 争抢；漏标记则新版 App 被当旧版、核心又派一个。
+  负例：`tests/test_app_update.py::test_full_swap_from_new_gui_does_not_double_relaunch`、`test_app_bundle_templates_carry_auto_relaunch_marker`。
+
 ## v1.8.33-dev（2026-12-16）
 
 **熔断判据不再建在被本机负载饿死的用户态探针上**。12-16 03:24–03:44 与 04:21–04:31 两次误熔断：Claude Code 跑 AIBook 的 Xcode 测试把 load 推到 130–380、swap 用满，`watch` 的用户态 curl 三探全超时（`rc=28`），同一瞬间内核侧实测固定节点 269/627ms 可达、出口一直 `66.17.65.38`；04:27 又是 `claude.ai` 单条生态探测 `000`（同时 `api.anthropic.com` 回 `401` = 可达）把正在跑的会话熔断了。用户原话：「不是说好的稳定吗，怎么依稀又 ip 出口不行了」。

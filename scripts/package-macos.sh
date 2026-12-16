@@ -89,6 +89,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
 	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>LSUIElement</key><true/>
+	<key>ClaudeSwitcherAutoRelaunch</key><true/>
 </dict>
 </plist>
 EOF

@@ -147,6 +147,11 @@ if [ "$(plutil -extract CFBundleIconFile raw "$PLIST" 2>/dev/null)" = "AppIcon" 
 else
     bad "CFBundleIconFile 不是 AppIcon"
 fi
+if [ "$(plutil -extract ClaudeSwitcherAutoRelaunch raw "$PLIST" 2>/dev/null)" = "true" ]; then
+    ok "ClaudeSwitcherAutoRelaunch = true"
+else
+    bad "缺少 ClaudeSwitcherAutoRelaunch;新核心会把它当旧 App,更新后走核心接管而不是 App 自重启"
+fi
 FULL_APP_VER=$(entry_text "$FULL" "/Contents/Info.plist" | plutil -extract CFBundleShortVersionString raw - 2>/dev/null)
 if [ "$FULL_APP_VER" = "$VERSION" ]; then
     ok "full 包内 App 版本 = $VERSION"
