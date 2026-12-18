@@ -30,7 +30,7 @@
 
 - App 自己就是系统 VPN：主 App 通过 `NETunnelProviderManager` 启动 `PacketTunnel` 扩展，扩展内跑 sing-box v1.13.21 `libbox` 内核。
 - 配置由 `ConfigBuilder` 统一生成（用户只提供单个出站 JSON）：
-  - DNS：`doh-cloudflare`(1.1.1.1, detour=proxy) / `doh-google`(8.8.8.8, detour=proxy) / `dns-cn`(223.5.5.5, detour=direct，仅解析节点域名) / `fakeip`(198.18.0.0/15, fc00::/18)；A/AAAA 查询指向 fakeip；`final=doh-cloudflare`。
+  - DNS：`doh-cloudflare`(1.1.1.1, detour=proxy) / `doh-google`(8.8.8.8, detour=proxy) / `dns-cn`(223.5.5.5，不设 detour = 默认直连，仅解析节点域名) / `fakeip`(198.18.0.0/15, fc00::/18)；A/AAAA 查询指向 fakeip；`final=doh-cloudflare`。
   - 路由：`domain_suffix=[claude.ai, anthropic.com, claudeusercontent.com] → proxy` 置顶；`ip_is_private → direct`；`final=proxy`；`default_domain_resolver=dns-cn`。
   - 入站：`tun`，`address=172.19.0.1/30 + fdfe:dcba:9876::1/126`，`auto_route=true`。
 - **隧道未开启时 7 项隧道相关检查一律 fail，不降级 skip**（不再有「跳过」状态；仅未取到出口 IP 时 ASN/纯净度记 skip）。

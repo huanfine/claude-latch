@@ -63,7 +63,7 @@ Android 只读形态的 skip 项仍写明原因、不计为通过。
 - **保镖**：桌面是 root 守护进程巡检并可关 Claude；iOS 沙盒不允许终止其它 App，手机端改为
   `onDemand` 自动重连 + 隧道异常熔断/提示，detail 里写明。
 - **DNS 上游**：桌面审计 Clash Verge 的 YAML；手机端审计自己生成的 sing-box 配置（同一套规则：无明文上游、无 fallback 并发、海外 DoH 经代理）。
-  节点域名解析用直连国内 DoH `dns-cn` 并显式豁免（对应桌面 `proxy-server-nameserver`）。
+  节点域名解析用直连国内 DoH `dns-cn`（不设 `detour`，走默认直连；sing-box 1.13 禁止 `detour` 指向空的 `direct` 出站）并显式豁免（对应桌面 `proxy-server-nameserver`）。
 - **WebRTC**：桌面用 `stun-probe.py`/浏览器页；手机端用 App 内置 WKWebView 收集 `srflx` 后与出口 IP 比对。
 - 报告文本行与桌面 `checkdetail` 同构（`名称=verdict:detail`），「复制文本报告」可直接喂给桌面 `report`。
 

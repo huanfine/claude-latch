@@ -6,7 +6,8 @@ enum ExtensionShared {
     static let appGroup = "group.com.huanfine.claudechecker"
     static let statusFile = "status.json"
     static let configFile = "config.json"
-    static let logFile = "libbox.log"
+    /// 不能叫 libbox.log：libbox 自身也会在 basePath（App Group 根）写同名日志，会互相覆盖。
+    static let logFile = "extension.log"
 
     static var containerURL: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)

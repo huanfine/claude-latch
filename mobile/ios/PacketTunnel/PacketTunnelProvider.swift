@@ -33,10 +33,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                           userInfo: [NSLocalizedDescriptionKey: "缺少内核配置：先在 App 设置里填写出站 JSON 并开启隧道"])
         }
 
-        let base = (ExtensionShared.containerURL?.appendingPathComponent("singbox", isDirectory: true))
-            ?? URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("singbox")
-        let working = base.appendingPathComponent("working", isDirectory: true)
-        let temp = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        // basePath 必须直接用 App Group 容器根目录：libbox 会在 basePath 下建 command.sock，
+        // Darwin 的 sun_path 上限 104 字节（含结尾 NUL），容器路径已 83 字节，
+        // 再加 "/singbox/command.sock" 正好 104 → bind 报 invalid argument。
+        // 与官方 sing-box-for-apple 的 FilePath.sharedDirectory 取法一致。
+        let base: URL
+        if let container = ExtensionShared.containerURL {
+            base = container
+        } else {
+            base = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+                .appendingPathComponent("cc", isDirectory: true)
+            try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        }
+        let cacheDir = base.appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("Caches", isDirectory: true)
+        let working = cacheDir.appendingPathComponent("Working", isDirectory: true)
+        let temp = cacheDir
         try? FileManager.default.createDirectory(at: working, withIntermediateDirectories: true)
 
         ExtensionShared.writeStatus(["state": "starting", "tunUp": false])

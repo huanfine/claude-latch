@@ -69,7 +69,9 @@ enum ConfigBuilder {
         let dnsServers: [[String: Any]] = [
             ["type": "https", "tag": proxyDoHServers[0].0, "server": proxyDoHServers[0].1, "detour": proxyTag],
             ["type": "https", "tag": proxyDoHServers[1].0, "server": proxyDoHServers[1].1, "detour": proxyTag],
-            ["type": "https", "tag": nodeResolveDoHServer.0, "server": nodeResolveDoHServer.1, "detour": directTag],
+            // 不设 detour：不写 detour 的 DNS 服务器走默认直连 dialer；写 detour=direct 会被 sing-box 拒绝
+            //（"detour to an empty direct outbound makes no sense"，direct 出站未配置任何 dialer 选项即视为空）。
+            ["type": "https", "tag": nodeResolveDoHServer.0, "server": nodeResolveDoHServer.1],
             ["type": "fakeip", "tag": "fakeip", "inet4_range": "198.18.0.0/15", "inet6_range": "fc00::/18"],
         ]
 
@@ -184,8 +186,12 @@ enum ConfigBuilder {
                 hasFakeIP = true
             case "https", "tls", "quic", "h3":
                 if tag == dnsCNTag {
-                    // 仅解析节点域名：允许直连国内 DoH（对应桌面 proxy-server-nameserver），不算泄露上游
-                    if detour != directTag { issues.append("\(tag) 应直连（仅解析节点域名）") }
+                    // 仅解析节点域名：直连国内 DoH（对应桌面 proxy-server-nameserver），不算泄露上游。
+                    // 必须不设 detour：sing-box 1.13 禁止 detour 指向空的 direct 出站。
+                    let detour = server["detour"] as? String ?? ""
+                    if !detour.isEmpty {
+                        issues.append("\(tag) 不应设 detour（直连解析节点域名）")
+                    }
                 } else if detour == proxyTag {
                     hasProxyEncrypted = true
                 } else {
