@@ -1,0 +1,9 @@
+.toolchain/
+.build/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+ios/ClaudeChecker.xcodeproj/
+ios/build/
+.DS_Store
