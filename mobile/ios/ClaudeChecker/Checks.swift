@@ -181,7 +181,7 @@ enum Checks {
 
     // MARK: - ASN / IP 纯净度
 
-    /// 与核心 ip_org 同序：ipinfo → ipquery → ip-api。
+    /// 与核心 ip_org 同序：ipinfo → ipquery → ipwho.is（全程 HTTPS，iOS ATS 不放行明文）。
     static func ipOrg(_ ip: String) async -> String {
         let ipinfo = await Prober.get("https://ipinfo.io/\(ip)/json", timeout: 6)
         if ipinfo.status == 200, let obj = IPTools.jsonObject(ipinfo.body) {
@@ -196,9 +196,10 @@ enum Checks {
                 if !value.isEmpty { return value }
             }
         }
-        let ipapi = await Prober.get("http://ip-api.com/json/\(ip)?fields=status,as,org,isp", timeout: 6)
-        if ipapi.status == 200, let obj = IPTools.jsonObject(ipapi.body) {
-            for key in ["as", "org", "isp"] {
+        // ip-api.com 免费档只提供 http，iOS ATS 会直接拦截明文（NSURLError -1022）；改用 HTTPS 的 ipwho.is。
+        let ipwho = await Prober.get("https://ipwho.is/\(ip)", timeout: 6)
+        if ipwho.status == 200, let obj = IPTools.jsonObject(ipwho.body) {
+            for key in ["org", "isp"] {
                 let value = IPTools.stringField(obj, key)
                 if !value.isEmpty { return value }
             }
@@ -220,19 +221,24 @@ enum Checks {
         }
     }
 
-    /// 简化版纯净度：基于 ipquery + ip-api + ipinfo widget 的代理/机房/ Tor 标志做证据判定。
+    /// 简化版纯净度：基于 ipquery + proxycheck（HTTPS）+ ipinfo widget 的代理/机房/ Tor 标志做证据判定。
     /// 不产出 0-100 分（桌面版的评分口径未完整移植），结论只用 ok/warn/fail + 证据。
     static func purity(ip: String, org: String) async -> CheckResult {
         let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
         async let ipqueryTask = Prober.get("https://api.ipquery.io/\(ip)", timeout: 6, ua: ua)
-        async let ipapiTask = Prober.get("http://ip-api.com/json/\(ip)?fields=status,proxy,hosting,mobile", timeout: 6)
+        async let proxycheckTask = Prober.get("https://proxycheck.io/v2/\(ip)?vpn=1&asn=1", timeout: 6)
         async let widgetTask = Prober.get("https://ipinfo.io/widget/demo/\(ip)", timeout: 6, ua: ua)
         let ipquery = await ipqueryTask
-        let ipapi = await ipapiTask
+        let proxycheck = await proxycheckTask
         let widget = await widgetTask
 
         let obj1 = ipquery.status == 200 ? IPTools.jsonObject(ipquery.body) : nil
-        let obj2 = ipapi.status == 200 ? IPTools.jsonObject(ipapi.body) : nil
+        // proxycheck 返回 {"status":"ok","<ip>":{...}}；status 非 ok 视为该源不可用。
+        let obj2: [String: Any]? = {
+            guard proxycheck.status == 200, let o = IPTools.jsonObject(proxycheck.body),
+                  IPTools.stringField(o, "status") == "ok" else { return nil }
+            return o
+        }()
         let obj3 = widget.status == 200 ? IPTools.jsonObject(widget.body) : nil
         guard obj1 != nil || obj2 != nil || obj3 != nil else {
             return CheckResult(id: .ipPurity, verdict: .warn, detail: "未评级（信誉源不可达，稍后重查）")
@@ -251,8 +257,11 @@ enum Checks {
             if let risk = IPTools.intField(o, "risk_score") { riskText = " · 风险分 \(risk)" }
         }
         if let o = obj2 {
-            if IPTools.boolField(o, "proxy") { proxySources += 1 }
-            if IPTools.boolField(o, "hosting") { datacenter = true }
+            // proxycheck：proxy 为 "yes"/"no" 字符串；type 为 Residential/Business/Hosting/VPN/Tor/Proxy 等。
+            if IPTools.stringField(o, "proxy").lowercased() == "yes" { proxySources += 1 }
+            let type = IPTools.stringField(o, "type").lowercased()
+            if type.contains("hosting") || type.contains("datacenter") { datacenter = true }
+            if type == "tor" { tor = true }
         }
         if let o = obj3 {
             // widget 是权威隐私库：它说 vpn/proxy/tor 时不需要第二家印证。

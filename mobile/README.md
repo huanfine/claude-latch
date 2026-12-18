@@ -45,8 +45,8 @@ iOS 没有查询 VPN 状态或读第三方客户端配置的公开 API；Android
 | `bodyguard` | 保镖 | ✅ | skip | iOS：已连接 + `isOnDemandEnabled`（onDemand 自动重连）+ 内核 running。沙盒不杀其它 App，口径写明 |
 | `rules` | 规则置顶 | ✅ 双层 | skip | iOS：生成配置静态求值（Claude 域名首条命中规则 → `proxy`）+ 行为 fake-ip 命中 |
 | `client_language` | 客户端语言 | ✅ | ✅ | 系统首选语言 `en*` → ok，否则 warn |
-| `asn` | ASN属性 | ✅ | ✅ | ipinfo → ipquery → ip-api；`ip_class` 名单判定住宅 / 机房 / 未归类 |
-| `ip_purity` | IP纯净度 | ✅ | ✅ | ipquery + ip-api + ipinfo widget 三源证据（简化判定，不产 0–100 分） |
+| `asn` | ASN属性 | ✅ | ✅ | iOS：ipinfo → ipquery → ipwho.is（全 HTTPS）；Android：ipinfo → ipquery → ip-api。`ip_class` 名单判定住宅 / 机房 / 未归类 |
+| `ip_purity` | IP纯净度 | ✅ | ✅ | iOS：ipquery + proxycheck + ipinfo widget（全 HTTPS）；Android：ipquery + ip-api + ipinfo widget。三源证据简化判定，不产 0–100 分 |
 | `ecosystem` | 生态可达性 | ✅ | ✅ | `claude.ai` + `api.anthropic.com/v1/models` 并发，任一非 `000` 可达 |
 | `dns_leak` | DNS泄露 | ✅ 双层 | skip | iOS：配置静态审计（仅加密 DoH 且经代理 / 无 fallback / 查询走 fake-ip）+ `www.cloudflare.com` 隧道内解析生效 |
 

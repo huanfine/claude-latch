@@ -41,15 +41,15 @@
 
 - DNS 上游审计对象是自生成的 sing-box 配置（同构规则：无明文/本地上游、无 fallback 并发、海外 DoH 经代理），不是 Clash Verge YAML。
 - 规则置顶用「静态规则求值 + fake-ip 行为探测」两层，不依赖 Clash API `/rules`。
-- 纯净度为三源（ipquery / ip-api / ipinfo widget）证据简化判定，不出 0–100 分。
+- 纯净度为三源（iOS：ipquery / proxycheck / ipinfo widget，全 HTTPS；Android：ipquery / ip-api / ipinfo widget）证据简化判定，不出 0–100 分。
 - 客户端语言读不到 Claude App 的单独语言设置，只看系统首选语言，非英文记 warn 并提示到 Claude App 内确认。
 
 探测端点（与桌面同源）：
 - 出口：`https://www.cloudflare.com/cdn-cgi/trace`
 - 生态：`https://claude.ai/`、`https://api.anthropic.com/v1/models`（无凭据返回 401 也算可达）
 - IPv6：`https://api6.ipify.org`
-- ASN：`https://ipinfo.io/<ip>/json` → `https://api.ipquery.io/<ip>` → `http://ip-api.com/json/<ip>?fields=status,as,org,isp`
-- 纯净度：`https://api.ipquery.io/<ip>`、`http://ip-api.com/json/<ip>?fields=status,proxy,hosting,mobile`、`https://ipinfo.io/widget/demo/<ip>`
+- ASN：`https://ipinfo.io/<ip>/json` → `https://api.ipquery.io/<ip>` → `https://ipwho.is/<ip>`（iOS，全 HTTPS；Android 仍 `http://ip-api.com/json/<ip>?fields=status,as,org,isp`）
+- 纯净度：`https://api.ipquery.io/<ip>`、`https://proxycheck.io/v2/<ip>?vpn=1&asn=1`（iOS）、`http://ip-api.com/json/<ip>?fields=status,proxy,hosting,mobile`（Android）、`https://ipinfo.io/widget/demo/<ip>`
 - WebRTC STUN：`stun:stun.l.google.com:19302`（WKWebView RTCPeerConnection，无需摄像头/麦克风）
 
 国家 → 时区 / 地区映射与核心 `default_tz_for` / `locale_for` 一致（US/JP/TW/HK/SG/GB/DE/FR/KR/AU/CA）。
