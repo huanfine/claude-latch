@@ -1,21 +1,9 @@
 import Foundation
 
-/// 手机端（只读形态）的 16 项判定。
+/// 手机端（全栈形态）的判定：本文件放 9 项与隧道无关的探测（出口 / ASN / 纯净度 / 生态 / 时区 / 地区 / 语言 / IPv6 / IP 一致）；
+/// 7 项依赖自带隧道的严格检查（代理内核 / TUN / DNS / WebRTC / 保镖 / 规则置顶 / DNS 泄露）在 StrictChecks.swift。
 /// 口径来源：core/claude-switch.sh checkdetail / probe_egress / ip_purity / ip_class。
-/// 不可验证的项一律 skip 并在详情里写明原因，不伪造 ok。
 enum Checks {
-
-    // MARK: - 不可验证项（只读形态固定 skip）
-
-    static let mobileSkips: [CheckID: String] = [
-        .proxyCore: "手机端无公开 API 查询其它 VPN 客户端；以「出口IP」「生态可达性」作为行为证据",
-        .tun: "iOS 不开放系统隧道状态读取；只读形态无法验证 TUN 网卡",
-        .dns: "只读形态读不到系统解析器配置；由代理客户端隧道内 DNS 保证",
-        .webrtc: "移动首版未实现（需 WebView 收集 candidate 再比对出口）",
-        .bodyguard: "iOS 无守护进程与系统级断流机制；由隧道 onDemand 承担，不在只读形态范围",
-        .rules: "读不到第三方客户端路由表；行为层由出口 IP 与生态可达性覆盖",
-        .dnsLeak: "只读形态需第三方泄露页；移动首版未接入"
-    ]
 
     // MARK: - 出口 IP（串行三次采样，跨时间）
 

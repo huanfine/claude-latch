@@ -59,6 +59,12 @@ final class Store {
         }
     }
 
+    /// 全栈形态的节点出站：单个 sing-box outbound JSON（用户粘贴）。
+    var outboundJSON: String {
+        get { defaults.string(forKey: "proxy.outbound") ?? "" }
+        set { defaults.set(newValue, forKey: "proxy.outbound") }
+    }
+
     var baselineKey: String? { defaults.string(forKey: "baseline.key") }
     var baselineIP: String? { defaults.string(forKey: "baseline.ip") }
     var baselineSince: TimeInterval { defaults.double(forKey: "baseline.since") }

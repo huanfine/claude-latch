@@ -6,10 +6,36 @@ struct SettingsView: View {
 
     @State private var country: String = Store.shared.target.country
     @State private var baselineIP: String? = Store.shared.baselineIP
+    @State private var outboundJSON: String = Store.shared.outboundJSON
+    @State private var savedNote = ""
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("代理节点（sing-box 出站 JSON）") {
+                    TextEditor(text: $outboundJSON)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(minHeight: 150)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    Button("保存节点") {
+                        Store.shared.outboundJSON = outboundJSON
+                        savedNote = "已保存 · 重新「开启隧道」后生效"
+                    }
+                    if !savedNote.isEmpty {
+                        Text(savedNote)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("只填一个 sing-box outbound 对象（vless / vmess / trojan / shadowsocks / hysteria2 等），不用带 tag。App 会套上 TUN、fake-ip DNS、经代理的加密 DoH 与 Claude 域名置顶规则。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text("示例：{\"type\":\"vless\",\"server\":\"example.com\",\"server_port\":443,\"uuid\":\"00000000-0000-0000-0000-000000000000\",\"tls\":{\"enabled\":true,\"server_name\":\"example.com\"}}")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+
                 Section("目标环境") {
                     Picker("国家/地区", selection: $country) {
                         ForEach(Store.countries, id: \.self) { code in
@@ -34,10 +60,13 @@ struct SettingsView: View {
                 }
 
                 Section("说明") {
-                    Text("只读监测：本 App 只做探测，不修改系统设置。目标环境三件套只用于比对，修改时区/地区需到系统设置手动完成。")
+                    Text("全栈形态：隧道由本 App 的 PacketTunnel 扩展承载，内嵌 sing-box 内核。开启后系统流量（含 WebRTC 的 UDP 与 DNS）全量走隧道。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Text("手机端不可验证的检查项会显示「跳过」并写明原因，不计为通过。")
+                    Text("检查是严格的：时区/地区/系统语言与目标不符会判「未通过」；但这三项 iOS 不允许普通 App 修改，只能按 detail 提示到系统设置手动对齐。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text("iOS 沙盒不允许关闭其它 App：手机端「保镖」= onDemand 自动重连 + 隧道异常熔断，不是桌面那种杀 Claude 进程。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -55,6 +84,10 @@ struct SettingsView: View {
                                      locale: Store.defaultLocale(for: newValue))
                 Store.shared.target = updated
                 engine.target = updated
+            }
+            .onChange(of: outboundJSON) { _, newValue in
+                // 及时落盘，避免用户没点「保存节点」就回首页开启隧道时用的还是旧节点。
+                Store.shared.outboundJSON = newValue
             }
         }
     }

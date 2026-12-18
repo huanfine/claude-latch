@@ -69,10 +69,21 @@ final class CheckEngine: ObservableObject {
 
     private func perform() async {
         let target = self.target
+        let tm = TunnelManager.shared
+        await tm.reload()
 
-        for (id, reason) in Checks.mobileSkips {
-            results[id] = CheckResult(id: id, verdict: .skip, detail: reason)
-        }
+        // 静态审计对象：优先审计「正在运行」的配置（App Group 里已保存的 config.json），
+        // 还没开过隧道时退回用设置里的出站现场生成一份。
+        let runningConfig = ConfigBuilder.readStoredConfig() ?? ConfigBuilder.build(outboundJSON: Store.shared.outboundJSON).json
+        let audit = ConfigBuilder.audit(configJSON: runningConfig)
+
+        // 7 项严格检查（全栈形态）：隧道没开一律按 fail 报，不降级成 skip。
+        results[.proxyCore] = StrictChecks.proxyCore(tm)
+        results[.tun] = StrictChecks.tun(tm)
+        results[.dns] = StrictChecks.dns(tm)
+        results[.bodyguard] = StrictChecks.bodyguard(tm)
+        results[.rules] = StrictChecks.rules(tm, audit: audit)
+        results[.dnsLeak] = StrictChecks.dnsLeak(tm, audit: audit)
 
         // 出口探测在主路径：串行采样跨时间，其它项很多依赖它的 IP。
         let egress = await Checks.egress(target: target)
@@ -87,6 +98,7 @@ final class CheckEngine: ObservableObject {
         async let ipv6Result = Checks.ipv6()
         async let languageResult = Checks.clientLanguage()
         async let ecosystemResult = Checks.ecosystem()
+        async let webrtcResult = StrictChecks.webrtc(tm, egressIP: egress.ip)
 
         let ip = egress.ip
         var org = ""
@@ -102,6 +114,7 @@ final class CheckEngine: ObservableObject {
         results[.ipv6] = await ipv6Result
         results[.clientLanguage] = await languageResult
         results[.ecosystem] = await ecosystemResult
+        results[.webrtc] = await webrtcResult
 
         if !ip.isEmpty {
             results[.ipPurity] = await Checks.purity(ip: ip, org: org)

@@ -7,3 +7,4 @@ android/local.properties
 ios/ClaudeChecker.xcodeproj/
 ios/build/
 .DS_Store
+ios/Vendor/
