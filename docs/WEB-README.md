@@ -4,7 +4,7 @@
 
 文档总入口见 [文档地图](README.md)。
 
-线上地址：<https://huanfine.github.io/claude-switcher/>（已启用：由本仓库 `main` 分支的 `docs/` 目录经 GitHub Pages 发布，HTTPS 强制开启；若站点回 404，按下方步骤检查 Pages 配置）
+线上地址：<https://huanfine.github.io/claude-latch/>（已启用：由本仓库 `main` 分支的 `docs/` 目录经 GitHub Pages 发布，HTTPS 强制开启；若站点回 404，按下方步骤检查 Pages 配置）
 
 ## 检测项
 
@@ -38,7 +38,7 @@ python3 -m http.server 8000 --directory docs
 2. 仓库 **Settings → Pages → Build and deployment**。
 3. Source 选择 **Deploy from a branch**。
 4. Branch 选择 `main`，Folder 选择 **`/docs`**，保存。
-5. 等待 Pages 构建完成后访问 <https://huanfine.github.io/claude-switcher/>；也可用 `gh api repos/huanfine/claude-switcher/pages --jq .status` 查构建状态（`built` 即就绪）。
+5. 等待 Pages 构建完成后访问 <https://huanfine.github.io/claude-latch/>；也可用 `gh api repos/huanfine/claude-latch/pages --jq .status` 查构建状态（`built` 即就绪）。
 
 如果使用自定义 Actions 发布，也只需要把 `docs/` 作为站点根目录发布，无需构建步骤。
 

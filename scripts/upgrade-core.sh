@@ -11,10 +11,10 @@
 # 不碰账号数据、不碰 Claude 进程、不碰看门狗、不删用户文件。
 #
 # 用法（可以直接远程执行）:
-#   bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/upgrade-core.sh)
+#   bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-latch/main/scripts/upgrade-core.sh)
 set -euo pipefail
 
-REPO="${CLAUDE_SWITCHER_UPDATE_REPO:-huanfine/claude-switcher}"
+REPO="${CLAUDE_SWITCHER_UPDATE_REPO:-huanfine/claude-latch}"
 BIN="$HOME/.local/bin/claude-switch.sh"
 SUMS_URL="https://raw.githubusercontent.com/$REPO/main/SHA256SUMS"
 CORE_URL="https://raw.githubusercontent.com/$REPO/main/core/claude-switch.sh"

@@ -146,7 +146,7 @@ class UpgradeCoreTests(unittest.TestCase):
 class UpgradeDocsContractTests(unittest.TestCase):
     """升级命令散落在 4 个地方，任一处手抄错 URL 都会让用户升不上来。"""
 
-    URL = ("https://raw.githubusercontent.com/huanfine/claude-switcher/"
+    URL = ("https://raw.githubusercontent.com/huanfine/claude-latch/"
            "main/scripts/upgrade-core.sh")
 
     def test_every_surface_points_at_the_same_script(self):
@@ -173,7 +173,7 @@ class UpgradeDocsContractTests(unittest.TestCase):
 
     def test_upgrade_script_fetches_from_this_fork(self):
         text = SCRIPT.read_text(encoding="utf-8")
-        self.assertIn("huanfine/claude-switcher", text)
+        self.assertIn("huanfine/claude-latch", text)
         # 注释里可以解释旧上游的历史，但任何下载 URL 都不能指回去。
         for host in ("codeload.github.com/YOURSJEYO",
                      "raw.githubusercontent.com/YOURSJEYO"):

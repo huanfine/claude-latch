@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = "https://github.com/huanfine/claude-switcher"
+REPO = "https://github.com/huanfine/claude-latch"
 
 
 def normalize_version(raw: str) -> str:

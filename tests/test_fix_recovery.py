@@ -149,7 +149,7 @@ class DiagnoseScriptTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_raw_url_points_at_this_repo(self):
-        self.assertIn("https://raw.githubusercontent.com/huanfine/claude-switcher/main/"
+        self.assertIn("https://raw.githubusercontent.com/huanfine/claude-latch/main/"
                       "scripts/diagnose-fix.sh", self.text)
         self.assertIn("upgrade-core.sh", self.text)
 

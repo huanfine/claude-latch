@@ -6722,7 +6722,7 @@ write_core_updated_state() {
 # 只读 feed 顶层 <updated>（= main 最新提交时间），不解析 entry。
 # 用途：内容不一致时分辨方向 —— 远端比本机新，还是本机领先远端（本地开发构建）。
 github_main_updated_epoch() {
-    local out="$1" repo="${UPD_REPO:-huanfine/claude-switcher}"
+    local out="$1" repo="${UPD_REPO:-huanfine/claude-latch}"
     curl -fsSL --retry 2 --retry-delay 1 --retry-all-errors --max-time 15 \
         "https://github.com/$repo/commits/main.atom" -o "$out" 2>/dev/null || return 1
     "${CLAUDE_SWITCHER_PYTHON:-python3}" - "$out" <<'PY'
@@ -6842,7 +6842,7 @@ self_update() {
 
     # 更新源默认指向本仓库,否则自动更新会把其它仓库的版本盖回来、本地改动全部丢失。
     # 可用 CLAUDE_SWITCHER_UPDATE_REPO=owner/name 临时改指其他仓库。
-    UPD_REPO="${CLAUDE_SWITCHER_UPDATE_REPO:-huanfine/claude-switcher}"
+    UPD_REPO="${CLAUDE_SWITCHER_UPDATE_REPO:-huanfine/claude-latch}"
     UPD_ZIP="https://codeload.github.com/$UPD_REPO/zip/refs/heads/main"
     UPD_SUMS="https://raw.githubusercontent.com/$UPD_REPO/main/SHA256SUMS"
     UPD_RAW="https://raw.githubusercontent.com/$UPD_REPO/main/core/claude-switch.sh"
@@ -7167,7 +7167,7 @@ fingerprint() {
         *)
             [ "$virt" = "1" ] && echo "虚拟机=warn:运行在虚拟机中" || echo "虚拟机=ok:物理机" ;;
     esac
-    echo "CanvasWebGL=info:原生检查读不到 Claude Electron 的渲染特征,请打开 Web 检测页 https://huanfine.github.io/claude-switcher/ 查看 Canvas/WebGL 指纹"
+    echo "CanvasWebGL=info:原生检查读不到 Claude Electron 的渲染特征,请打开 Web 检测页 https://huanfine.github.io/claude-latch/ 查看 Canvas/WebGL 指纹"
 }
 
 # ---------- 公告(只读拉取) ----------
@@ -7177,8 +7177,8 @@ fingerprint() {
 # jsDelivr 兜底);缓存 ~/.claude-switcher/announcements-cache.json(0600)。
 # schema 校验在核心侧把关(坏数据明确报错,不写缓存),版本过滤留给 App
 # (核心不知道 App 版本,min/max_app_version 由界面侧自行剔除)。
-ANNOUNCEMENTS_URL="https://raw.githubusercontent.com/huanfine/claude-switcher/main/data/announcements.json"
-ANNOUNCEMENTS_URL_FALLBACK="https://cdn.jsdelivr.net/gh/huanfine/claude-switcher@main/data/announcements.json"
+ANNOUNCEMENTS_URL="https://raw.githubusercontent.com/huanfine/claude-latch/main/data/announcements.json"
+ANNOUNCEMENTS_URL_FALLBACK="https://cdn.jsdelivr.net/gh/huanfine/claude-latch@main/data/announcements.json"
 ANNOUNCEMENTS_CACHE="$BASE/announcements-cache.json"
 ANNOUNCEMENTS_TTL=21600   # 6 小时;频控用,App 每次启动读缓存不再触发网络
 
@@ -7328,7 +7328,7 @@ announcements_check() {
 # App 下载失败不影响核心照常更新。信任根 = GitHub releases 本身,
 # 传输校验 = SHA256SUMS-release.txt(与安装包同一份清单)。
 APP_BUNDLE_NAME="Claude Latch.app"
-APP_UPDATE_REPO="${CLAUDE_SWITCHER_UPDATE_REPO:-huanfine/claude-switcher}"
+APP_UPDATE_REPO="${CLAUDE_SWITCHER_UPDATE_REPO:-huanfine/claude-latch}"
 APP_UPDATE_MIN_DISK_MB=500    # 发版包 + 解压 + 旧版备份的余量
 APP_UPDATE_FAIL_LIMIT=2       # 连续失败到该次数即熔断,防止发版事故反复重试
 APP_UPDATE_FAILS="$BASE/app-update-fails"

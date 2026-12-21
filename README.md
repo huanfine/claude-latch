@@ -1,10 +1,10 @@
 <div align="center">
 
-# Claude Latch
+# Claude Latch 账号环境守卫
 
-**账号环境守卫 —— Fail-Closed 账号环境管理器，把真实 IP 泄漏拦截在启动之前**
+Fail-Closed 账号环境管理器，把真实 IP 泄漏拦截在启动之前。
 
-[English](README.en.md) · [文档地图](docs/README.md) · [排障手册](docs/troubleshooting.md) · [Release](https://github.com/huanfine/claude-switcher/releases)
+[English](README.en.md) · [文档地图](docs/README.md) · [排障手册](docs/troubleshooting.md) · [Release](https://github.com/huanfine/claude-latch/releases)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-macOS%2013%2B-blue.svg)]()
@@ -21,13 +21,13 @@
 
 启动 Claude 之前跑完 **16 项环境审计**，硬性项不过就不拉起应用；放行之后由运行期巡检守着出口，一变就停 Claude。账号切换用整目录快照（A–H 八个独立档案），而不是反复登录登出。
 
-产品名 **Claude Latch**，全称 **Claude Latch 账号环境守卫**；桌面窗口标题即全称，命令行入口 `~/.local/bin/claude-switch.sh`。为兼容已有安装，仓库名、核心脚本、数据目录、bundle id、构建产物名继续沿用 `claude-switcher` / `ClaudeSwitcher`。界面是单文件 SwiftUI，无 Xcode 工程、无第三方依赖；图标由 `assets/icon-gen.swift` 生成。
+产品名 **Claude Latch**，全称 **Claude Latch 账号环境守卫**；桌面窗口标题即全称，命令行入口 `~/.local/bin/claude-switch.sh`。仓库地址为 `huanfine/claude-latch`；为兼容已有安装，核心脚本 `claude-switch.sh`、数据目录 `~/.claude-switcher/`、bundle id、构建产物名继续沿用 `claude-switcher` / `ClaudeSwitcher`。界面是单文件 SwiftUI，无 Xcode 工程、无第三方依赖；图标由 `assets/icon-gen.swift` 生成。
 
 **从这里开始**：[快速开始](#快速开始) → [16 项检查](#16-项检查) → [安装](#安装) → [使用](#使用)；遇到红项直接查 [排障手册](docs/troubleshooting.md)，纯净度细节看 [IP 纯净度说明](docs/ip-purity.md)。
 
 ## 快速开始
 
-1. 从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`；
+1. 从 [最新版 Release](https://github.com/huanfine/claude-latch/releases/latest) 下载 `*-macos-universal-full.dmg`；
 2. 把「Claude Latch.app」拖入「应用程序」，**首次打开**时按提示输入一次**管理员密码**；
 3. 等 16 项检查跑完：红项先点「一键修复」，线路相关的项（出口 IP / ASN 属性 / IP 纯净度 / 生态可达性）按提示换节点。
 
@@ -145,7 +145,7 @@
 
 ### 方式一：拖入应用程序（推荐）
 
-从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`，双击打开磁盘映像，把**「Claude Latch.app」拖入「应用程序」**，然后**首次打开** App。
+从 [最新版 Release](https://github.com/huanfine/claude-latch/releases/latest) 下载 `*-macos-universal-full.dmg`，双击打开磁盘映像，把**「Claude Latch.app」拖入「应用程序」**，然后**首次打开** App。
 
 顺序是这样的：
 
@@ -187,14 +187,14 @@
 
 推荐直接换用自包含 App：
 
-1. 从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`；
+1. 从 [最新版 Release](https://github.com/huanfine/claude-latch/releases/latest) 下载 `*-macos-universal-full.dmg`；
 2. 把 **Claude Latch.app** 拖入「应用程序」，**完全退出**菜单栏旧 App 后重新打开；如果之前装的是 `Claude 环境检查器.app`，请删除旧 App，避免桌面残留两个入口；
 3. 核对版本与哈希：
 
 ```bash
 plutil -extract CFBundleShortVersionString raw "/Applications/Claude Latch.app/Contents/Info.plist"
 shasum -a 256 "$HOME/.local/bin/claude-switch.sh"
-curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/SHA256SUMS | grep 'core/claude-switch.sh'
+curl -fsSL https://raw.githubusercontent.com/huanfine/claude-latch/main/SHA256SUMS | grep 'core/claude-switch.sh'
 ```
 
 **别照抄文档里写死的哈希**——核心脚本每次修复都会变。升级完成后点一次「一键修复」，让置顶规则跟新核心重新对齐。
@@ -231,14 +231,14 @@ App 完成启动准备与环境检查后，会主动检查两个通道，发现�
 ### 从源码安装
 
 ```bash
-git clone https://github.com/huanfine/claude-switcher.git
+git clone https://github.com/huanfine/claude-latch.git
 cd claude-switcher
 # 双击 installer/安装.command，自动识别代理客户端、代理组名与地区目标
 ```
 
 安装器在本机编译界面 App、装入核心脚本与保镖 / 时区巡检。产物为 ad-hoc 签名、未公证，首次被 Gatekeeper 拦截时右键打开，或到「系统设置 → 隐私与安全性」放行。手动打包见 `scripts/package-macos.sh`；发版流程与文档同步清单见 [docs/releasing.md](docs/releasing.md)。
 
-Windows / Linux Beta 见 [windows/README.md](windows/README.md) · [linux/README.md](linux/README.md)。浏览器侧检测页在 `docs/`，线上地址 [huanfine.github.io/claude-switcher](https://huanfine.github.io/claude-switcher/)，本地预览见 [docs/WEB-README.md](docs/WEB-README.md)。
+Windows / Linux Beta 见 [windows/README.md](windows/README.md) · [linux/README.md](linux/README.md)。浏览器侧检测页在 `docs/`，线上地址 [huanfine.github.io/claude-latch](https://huanfine.github.io/claude-latch/)，本地预览见 [docs/WEB-README.md](docs/WEB-README.md)。
 
 ### 多代理客户端
 
@@ -298,7 +298,7 @@ Windows / Linux Beta 见 [windows/README.md](windows/README.md) · [linux/README
 **只升级核心、不动界面**
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/upgrade-core.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-latch/main/scripts/upgrade-core.sh)
 ~/.local/bin/claude-switch.sh fix
 shasum -a 256 ~/.local/bin/claude-switch.sh   # 与仓库 SHA256SUMS 核对
 ```

@@ -58,7 +58,7 @@ esac
 
 ATOM = """<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en-US">
-  <id>tag:github.com,2008:/huanfine/claude-switcher/commits/main</id>
+  <id>tag:github.com,2008:/huanfine/claude-latch/commits/main</id>
   <title>Recent Commits to claude-switcher:main</title>
   <updated>%s</updated>
   <entry>
@@ -113,9 +113,9 @@ class UpdateDirectionTests(unittest.TestCase):
             'export PATH="%s:/usr/bin:/bin:/usr/sbin:/sbin"' % self.fakebin,
             'BIN="%s"' % self.bin,
             'BASE="%s"' % self.base,
-            'UPD_REPO="huanfine/claude-switcher"',
-            'UPD_RAW="https://raw.githubusercontent.com/huanfine/claude-switcher/main/core/claude-switch.sh"',
-            'UPD_SUMS="https://raw.githubusercontent.com/huanfine/claude-switcher/main/SHA256SUMS"',
+            'UPD_REPO="huanfine/claude-latch"',
+            'UPD_RAW="https://raw.githubusercontent.com/huanfine/claude-latch/main/core/claude-switch.sh"',
+            'UPD_SUMS="https://raw.githubusercontent.com/huanfine/claude-latch/main/SHA256SUMS"',
             extract("write_core_updated_state"),
             extract("github_main_updated_epoch"),
             extract("self_update_check_remote"),

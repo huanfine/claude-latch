@@ -1,10 +1,10 @@
 <div align="center">
 
-# Claude Latch
+# Claude Latch — Account Environment Guard
 
-**Account Environment Guard — a fail-closed account environment manager that stops real-IP leaks before Claude ever launches**
+A fail-closed account environment manager that stops real-IP leaks before Claude ever launches.
 
-[中文](README.md) · [Documentation map (中文)](docs/README.md) · [Troubleshooting (中文)](docs/troubleshooting.md) · [Releases](https://github.com/huanfine/claude-switcher/releases)
+[中文](README.md) · [Documentation map (中文)](docs/README.md) · [Troubleshooting (中文)](docs/troubleshooting.md) · [Releases](https://github.com/huanfine/claude-latch/releases)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-macOS%2013%2B-blue.svg)]()
@@ -21,13 +21,13 @@
 
 Sixteen environment checks run before Claude starts. If a blocking check fails, Claude is never launched. Once you are cleared, a runtime watchdog watches the egress and stops Claude the moment it changes. Accounts switch by whole-directory snapshot (eight independent profiles, A–H) instead of repeated sign-ins.
 
-The product is **Claude Latch**; its full name is **Claude Latch 账号环境守卫** (Account Environment Guard), which is also the desktop window title. For upgrade compatibility, the repository, CLI script, data directory, bundle ID, and build artifacts keep the `claude-switcher` / `ClaudeSwitcher` names. The CLI entry point is `~/.local/bin/claude-switch.sh`. The UI is a single-file SwiftUI app — no Xcode project, no third-party dependencies.
+The product is **Claude Latch**; its full name is **Claude Latch 账号环境守卫** (Account Environment Guard), which is also the desktop window title. The repository is `huanfine/claude-latch`; for upgrade compatibility, the CLI script `claude-switch.sh`, data directory `~/.claude-switcher/`, bundle ID, and build artifacts keep the `claude-switcher` / `ClaudeSwitcher` names. The CLI entry point is `~/.local/bin/claude-switch.sh`. The UI is a single-file SwiftUI app — no Xcode project, no third-party dependencies.
 
 **Start here**: [Quick start](#quick-start) → [The 16 checks](#the-16-checks) → [Install](#install) → [Usage](#usage). For problems check the [troubleshooting guide (中文)](docs/troubleshooting.md); deep details live in the [documentation map (中文)](docs/README.md).
 
 ## Quick start
 
-1. Download `*-macos-universal-full.dmg` from the [latest release](https://github.com/huanfine/claude-switcher/releases/latest).
+1. Download `*-macos-universal-full.dmg` from the [latest release](https://github.com/huanfine/claude-latch/releases/latest).
 2. Drag **Claude Latch.app** into **Applications**, open it for the first time, and approve the one-time administrator prompt.
 3. Wait for the 16 checks to finish. Click **一键修复** for fixable red items; network-dependent items (egress IP, ASN, IP purity, ecosystem reachability) require a different node.
 
@@ -145,7 +145,7 @@ This project manages local environments and login states for multiple Claude acc
 
 ### Option 1: drag the app into Applications (recommended)
 
-Download `*-macos-universal-full.dmg` from the [latest release](https://github.com/huanfine/claude-switcher/releases/latest), open the disk image, drag **Claude Latch.app** into **Applications**, then open the app for the first time.
+Download `*-macos-universal-full.dmg` from the [latest release](https://github.com/huanfine/claude-latch/releases/latest), open the disk image, drag **Claude Latch.app** into **Applications**, then open the app for the first time.
 
 What happens next:
 
@@ -185,14 +185,14 @@ Admin authorization is only for system directories. **Core-only sync** (when the
 
 ### Upgrading an existing install
 
-1. Download `*-macos-universal-full.dmg` from the [latest release](https://github.com/huanfine/claude-switcher/releases/latest).
+1. Download `*-macos-universal-full.dmg` from the [latest release](https://github.com/huanfine/claude-latch/releases/latest).
 2. Drag **Claude Latch.app** into Applications; **fully quit** the old menu-bar app and reopen. If you previously installed `Claude 环境检查器.app`, delete the old app so there are not two copies.
 3. Verify version and hash:
 
 ```bash
 plutil -extract CFBundleShortVersionString raw "/Applications/Claude Latch.app/Contents/Info.plist"
 shasum -a 256 "$HOME/.local/bin/claude-switch.sh"
-curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/SHA256SUMS | grep 'core/claude-switch.sh'
+curl -fsSL https://raw.githubusercontent.com/huanfine/claude-latch/main/SHA256SUMS | grep 'core/claude-switch.sh'
 ```
 
 **Never copy a hard-coded hash from documentation** — the core script changes with fixes. After upgrading, click **一键修复** once so pinned rules realign with the new core.
@@ -227,14 +227,14 @@ The command exits non-zero if either channel fails, while preserving the other c
 ### From source
 
 ```bash
-git clone https://github.com/huanfine/claude-switcher.git
+git clone https://github.com/huanfine/claude-latch.git
 cd claude-switcher
 # Double-click installer/安装.command — it detects the proxy client, group, and region target
 ```
 
 The installer builds the app locally and installs core, bodyguard, and timezone watchdog. Builds are ad-hoc signed and not notarized; right-click to open on Gatekeeper block. Manual packaging uses `scripts/package-macos.sh`; release process and documentation sync checklist live in [docs/releasing.md (中文)](docs/releasing.md).
 
-Windows / Linux beta: [windows/README.md](windows/README.md) · [linux/README.md](linux/README.md). Browser-side check page lives under `docs/` and is published at [huanfine.github.io/claude-switcher](https://huanfine.github.io/claude-switcher/); local preview in [docs/WEB-README.md](docs/WEB-README.md).
+Windows / Linux beta: [windows/README.md](windows/README.md) · [linux/README.md](linux/README.md). Browser-side check page lives under `docs/` and is published at [huanfine.github.io/claude-latch](https://huanfine.github.io/claude-latch/); local preview in [docs/WEB-README.md](docs/WEB-README.md).
 
 ### Supported proxy clients
 
@@ -294,7 +294,7 @@ The snapshot contains the whole login state, including fingerprint and credentia
 **Core-only upgrade**
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/upgrade-core.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-latch/main/scripts/upgrade-core.sh)
 ~/.local/bin/claude-switch.sh fix
 shasum -a 256 ~/.local/bin/claude-switch.sh   # compare with repository SHA256SUMS
 ```

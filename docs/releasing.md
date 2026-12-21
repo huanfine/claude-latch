@@ -77,8 +77,8 @@ git push origin "v$VERSION"
 
 ```bash
 gh release view "v$VERSION" --json tagName,name,isDraft,assets,url
-gh api repos/huanfine/claude-switcher/releases/latest --jq .tag_name
-curl -fsSL https://github.com/huanfine/claude-switcher/releases/download/v$VERSION/SHA256SUMS-release.txt
+gh api repos/huanfine/claude-latch/releases/latest --jq .tag_name
+curl -fsSL https://github.com/huanfine/claude-latch/releases/download/v$VERSION/SHA256SUMS-release.txt
 ```
 
 确认：

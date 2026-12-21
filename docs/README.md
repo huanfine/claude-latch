@@ -14,7 +14,7 @@
 | 发新版本、同步说明文档 | [发布流程与文档同步清单](releasing.md) |
 | 了解架构、报告契约和维护红线 | [ARCHITECTURE](../ARCHITECTURE.md) · [AGENTS](../AGENTS.md) |
 | 了解安全边界与威胁模型 | [SECURITY](../SECURITY.md) |
-| 在手机浏览器里快速自检 | [Web 版说明](WEB-README.md) · [在线页面](https://huanfine.github.io/claude-switcher/) |
+| 在手机浏览器里快速自检 | [Web 版说明](WEB-README.md) · [在线页面](https://huanfine.github.io/claude-latch/) |
 | 使用 Windows / Linux / 手机端 | [Windows](../windows/README.md) · [Linux](../linux/README.md) · [手机端](../mobile/README.md) |
 
 ## 按角色阅读

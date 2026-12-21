@@ -172,7 +172,7 @@
 ## 品牌与路径兼容（1.8.37-dev 起）
 
 - 展示名统一为 **Claude Latch**，全称 **Claude Latch 账号环境守卫**；桌面 App 为 `Claude Latch.app`，窗口标题用全称，菜单栏 App 标题用全称。
-- 技术标识不改，避免断掉升级链：仓库 `claude-switcher`、CLI `claude-switch.sh`、数据目录 `~/.claude-switcher/`、bundle id `local.claude-switcher`、可执行文件 `ClaudeSwitcher`、launchd 标签 `local.claude-*`、发布资产名 `ClaudeSwitcher-*`。
+- 仓库地址统一为 `huanfine/claude-latch`（旧 `huanfine/claude-switcher` 链接由 GitHub 重定向，不要新建同名仓库覆盖该重定向）；CLI `claude-switch.sh`、数据目录 `~/.claude-switcher/`、bundle id `local.claude-switcher`、可执行文件 `ClaudeSwitcher`、launchd 标签 `local.claude-*`、发布资产名 `ClaudeSwitcher-*` 等技术标识不改，避免断掉升级链。
 - `app_find_bundle` 新名优先，旧 `Claude 环境检查器.app` / `ClaudeSwitcher.app` 仍可被发现；`update-app` 成功后迁移到同目录 `Claude Latch.app` 并清理旧 bundle，自检失败回滚到原路径。改这段时必须保留 `tests/test_app_update.py` 的迁移/回滚用例。
 
 ## 界面与核心的版本契约（新 App + 旧脚本）
@@ -181,7 +181,7 @@
 
 - `--core-only` 只能与 `--from-app` 一起使用：离线、无管理员授权、不重启 Clash、不重装守护、不跑安装器自检；校验候选核心 `bash -n` 后原子替换核心/STUN/版本标记，失败恢复旧文件，保留 `env.json`、账号与代理配置。App 同步成功后仍必须走正常 `checkdetail`，不能用同步成功代替环境检查。
 - App 侧 `VM.isStaleCore(_:)` 只认「退出码 2 + 老 usage / 未知命令」这个组合，普通扫描失败不能误判成版本问题；命中后 `coreOutdated` 置位、节点面板显示人话原因和**可复制**的升级命令，`NodeScanSheet` 也带一个复制按钮。`VM.upgradeCoreCommand` 是这条命令的唯一来源，README 与测试都引它，别在多个地方手抄 URL。
-- 升级走 `scripts/upgrade-core.sh`，唯一对外入口是 `bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/upgrade-core.sh)`：旧版 `self_update` 写死原上游 `YOURSJEYO/claude-switcher`，**不能**指望用户跑 `update` 自愈。脚本从本仓库 `main` 拉 `core/claude-switch.sh` + `SHA256SUMS`，校验哈希、`bash -n`、备份旧脚本、`_support env-migrate` 迁移环境配置、落盘后跑 `help` / `status` 自检；单一 `EXIT` trap + `DONE` 成功标记保证任一步失败都从备份回滚。别用 `ERR` trap —— `die` 走 `exit 1` 时它不触发。
+- 升级走 `scripts/upgrade-core.sh`，唯一对外入口是 `bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-latch/main/scripts/upgrade-core.sh)`：旧版 `self_update` 写死原上游 `YOURSJEYO/claude-switcher`，**不能**指望用户跑 `update` 自愈。脚本从本仓库 `main` 拉 `core/claude-switch.sh` + `SHA256SUMS`，校验哈希、`bash -n`、备份旧脚本、`_support env-migrate` 迁移环境配置、落盘后跑 `help` / `status` 自检；单一 `EXIT` trap + `DONE` 成功标记保证任一步失败都从备份回滚。别用 `ERR` trap —— `die` 走 `exit 1` 时它不触发。
 - **旧核心不能阻断切账号**：`optimizeNodeForSwitch` 里扫描失败仍 `done(true)`，只是把「核心脚本过旧，未扫描节点」写进回执。版本错配时把人卡在旧账号上，比跳过节点优化更糟。
 - `scripts/package-macos.sh` 必须把 `scripts/upgrade-core.sh` 和 `SHA256SUMS` 一起放进 installer-kit，并列入必备文件检查；只装过 app-only 的人也要有这条急救路径。改 kit 清单要同步改 `tests/test_upgrade_core.py` 的文档/命令契约断言。
 - **界面上的每一条结论都来自 `~/.local/bin/claude-switch.sh`，App 不内置任何判型。** 所以「App 里还显示机房 / 类型不明」这类反馈，第一步永远是 `shasum -a 256 ~/.local/bin/claude-switch.sh` 对一下 `SHA256SUMS`，而不是去改 App 或界面。2026-11-06 实测：同一台机器、同一个出口 `66.17.65.38`(AS3257)，旧核心报「疑似机房 · 70/100 类型不明」，仓库里的核心报「运营商未归类 · 100/100 住宅宽带」—— 同一次 `checkdetail`，只差脚本版本。桌面 App 停在 1.8.3-dev 而核心停在更早版本，是「改了没用」最常见的组合：App 只影响界面与交互，判据全在脚本里。

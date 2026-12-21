@@ -2367,7 +2367,7 @@ final class VM: ObservableObject {
 
     /// 界面里所有「升级核心脚本」入口共用这一条，别在面板和文案里各写一份慢慢漂移。
     static let upgradeCoreCommand =
-        "bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/upgrade-core.sh)"
+        "bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-latch/main/scripts/upgrade-core.sh)"
 
     static let staleCoreHelp = """
     核心脚本版本过旧，不认识节点扫描命令。
@@ -3184,7 +3184,7 @@ final class VM: ObservableObject {
         return """
         这是「Claude Latch 账号环境守卫」的 AI 交接提示词。请先完整阅读交接文档，再开始安装、配置或排障。
 
-        仓库地址：https://github.com/huanfine/claude-switcher
+        仓库地址：https://github.com/huanfine/claude-latch
         \(agentsLine)
 
         执行要求：
@@ -5714,7 +5714,7 @@ struct ContentView: View {
                         .buttonStyle(.plain)
                     }
                     Button {
-                        openInBrowser("https://github.com/huanfine/claude-switcher/releases/latest")
+                        openInBrowser("https://github.com/huanfine/claude-latch/releases/latest")
                     } label: {
                         Text("下载完整安装包")
                             .font(Type.microLabelFont)

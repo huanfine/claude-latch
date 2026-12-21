@@ -6,7 +6,7 @@ README 只保留症状索引，细节都在这里。命令前缀统一为 `~/.lo
 
 ```bash
 shasum -a 256 ~/.local/bin/claude-switch.sh
-curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/SHA256SUMS | grep 'core/claude-switch.sh'
+curl -fsSL https://raw.githubusercontent.com/huanfine/claude-latch/main/SHA256SUMS | grep 'core/claude-switch.sh'
 ```
 
 两行哈希不一致就说明核心是旧的，先跳到[第 1 条](#1-装完却是旧核心)。
@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/SHA25
 **怎么办**：先看 App 有没有报同步失败。没报却仍是旧核心，说明当前运行的 App 不带内嵌组件，跑一次专用升级命令：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/upgrade-core.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-latch/main/scripts/upgrade-core.sh)
 ```
 
 它从 `main` 下载核心与 `SHA256SUMS`，逐项校验哈希、备份旧脚本、迁移 `env.json`、跑 `help` / `status` 自检，任一步失败自动回滚。也可以直接下最新的 `*-installer-kit.zip` 重装（kit 内附同一份脚本）。
@@ -49,7 +49,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/mai
 `fix` 报「无变化」但内核首条仍不是 UDP 规则，说明 Script.js 里还有一段定义在本项目管理块之后的 `main` 覆盖了注入——当前版本已把管理块固定追加到文件末尾，重跑 `fix` 即可修正。判断依据看自检输出的 `script_structure` 段：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/diagnose-install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-latch/main/scripts/diagnose-install.sh)
 ```
 
 自检里的 `expect_sha256` 从发布清单实时取，取不到写 `unknown`，不写死哈希，所以「版本不符」这句结论本身可信。
@@ -128,7 +128,7 @@ defaults write local.claude-switcher showInDock -bool true
 排查时点界面「导出诊断日志」，压缩包里含 `last-fix.log`——最近一次修复的逐步 `FIX:` 输出（IP、本机路径、凭据已脱敏）。想看更完整的逐步输出，在**出问题那台 Mac** 的终端跑：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/diagnose-fix.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-latch/main/scripts/diagnose-fix.sh)
 ```
 
 它会原样跑一次 `fix`（可能弹一次管理员密码框），记录每一步、退出码和复查结果，把桌面生成的 `claude-fix-diagnosis.txt` 发回来。

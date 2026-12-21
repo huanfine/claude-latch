@@ -149,7 +149,7 @@ class WindowsUpdateStaticTests(unittest.TestCase):
         # 更新源必须指向本仓库。下面这条负例断言防止「自动更新把外部仓库整包
         # 拉下来覆盖本地改动」这个 bug 被固化成预期行为。
         self.assertIn(
-            "https://api.github.com/repos/huanfine/claude-switcher/releases/latest",
+            "https://api.github.com/repos/huanfine/claude-latch/releases/latest",
             text,
         )
         self.assertNotIn(

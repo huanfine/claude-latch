@@ -46,12 +46,17 @@ class BrandNamingTests(unittest.TestCase):
             self.assertNotIn(stale, swift)
 
     def test_docs_and_web_lead_with_new_brand(self):
+        zh = read("README.md")
+        en = read("README.en.md")
+        self.assertIn("# Claude Latch 账号环境守卫\n", zh)
+        self.assertIn("# Claude Latch — Account Environment Guard\n", en)
         for rel in ("README.md", "README.en.md"):
             text = read(rel)
-            self.assertRegex(text, r"(?m)^# Claude Latch$")
             self.assertIn("Claude Latch.app", text)
             self.assertIn("Claude Latch Contributors", text)
-        self.assertIn(FULL, read("README.md"))
+            self.assertIn("github.com/huanfine/claude-latch", text)
+            self.assertNotIn("github.com/huanfine/claude-switcher", text)
+        self.assertIn(FULL, zh)
         self.assertIn(FULL, read("docs/README.md"))
         html = read("docs/index.html")
         self.assertIn("<title>Claude Latch · 账号环境守卫</title>", html)
@@ -79,6 +84,7 @@ class BrandNamingTests(unittest.TestCase):
         self.assertIn('"ClaudeSwitcher.app"', core)
         self.assertIn('bundle id', read("README.md").lower())
         self.assertIn("local.claude-switcher", read("installer/安装.command"))
+        self.assertIn("huanfine/claude-latch", core)
         self.assertIn("ClaudeSwitcher", read("app/main.swift"))
 
 

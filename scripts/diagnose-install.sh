@@ -14,7 +14,7 @@ for _candidate in \
 done
 [ -n "$APP" ] || APP="$HOME/Desktop/Claude Latch.app"
 CLASH_DIR=""
-REPO_SLUG="${CLAUDE_SWITCHER_REPO:-huanfine/claude-switcher}"
+REPO_SLUG="${CLAUDE_SWITCHER_REPO:-huanfine/claude-latch}"
 SUMS_URL="https://raw.githubusercontent.com/$REPO_SLUG/main/SHA256SUMS"
 
 say() { printf '%s\n' "$*"; }

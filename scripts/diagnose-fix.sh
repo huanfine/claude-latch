@@ -7,7 +7,7 @@
 # 把每一步 FIX: 输出、退出码、复查结果连同环境摘要一起落到桌面文件里。
 #
 # 用法(在那台出问题的 Mac 上,终端里粘一行):
-#   bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/diagnose-fix.sh)
+#   bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-latch/main/scripts/diagnose-fix.sh)
 #
 # 注意:会真的执行一次修复(可能弹一次管理员密码框),和点界面上的「修复」等价。
 # 不想改环境就只看前半段,按 Ctrl-C 退出即可。
@@ -76,7 +76,7 @@ PY
     echo "----- 6. 自动解读 -----"
     case "$FIX_RC" in
         0) echo "fix 自身跑完了。若界面仍有红项,那些是脚本修不了的项(出口 IP / ASN / IP 纯净度 / 生态可达性 / 更优节点),需要换线路或手动处理,不是按钮坏了。" ;;
-        2) echo "退出码 2 = 核心脚本是旧版,不认识当前命令。请在终端跑:"; echo "  bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/upgrade-core.sh)" ;;
+        2) echo "退出码 2 = 核心脚本是旧版,不认识当前命令。请在终端跑:"; echo "  bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-latch/main/scripts/upgrade-core.sh)" ;;
         *) echo "fix 非零退出。往上翻第 3 段,看最后一条 FIX: 行:"; echo "  · 停在「开始一键修复」之前 → 前置校验(python3 / WebRTC 策略)失败,0 秒退出"; echo "  · 「时区/IPv6/保镖 ✗(取消或失败)」→ 管理员密码框被取消或没弹出来"; echo "  · 「置顶规则 ✗」→ 规则写不进内核(代理组/UDP/扩展脚本未启用)"; echo "  · 「WebRTC ✗」收尾 → 前面其实都修好了,只是这项把整体判成失败" ;;
     esac
     echo
