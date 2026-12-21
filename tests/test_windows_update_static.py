@@ -294,11 +294,10 @@ class WindowsUpdateStaticTests(unittest.TestCase):
 
 
 class InstallerBrandingStaticTests(unittest.TestCase):
-    """产物名统一为「Claude 环境检查器」,别让安装器装出一个旧名字的 App。
+    """产物名统一为「Claude Latch」,别让安装器装出一个旧名字的 App。
 
-    应用真名改过之后,release.yml / 安装器 / 卸载器 / Windows 快捷方式里还留着
-    「Claude切换器」。CI 的 Info.plist 校验甚至会因此指向一个根本不存在的文件。
-    这类残留不会让本机测试变红,只有用户装完才发现桌面上是两个名字。
+    release.yml / 安装器 / 卸载器 / Windows 快捷方式必须全部对齐新展示名；
+    旧名 Claude 环境检查器.app 只允许作为升级兼容路径出现。
     """
 
     BRANDED = (
@@ -324,12 +323,12 @@ class InstallerBrandingStaticTests(unittest.TestCase):
     def test_installer_and_uninstaller_use_the_same_app_name(self):
         installer = read(ROOT / "installer/安装.command")
         uninstaller = read(ROOT / "installer/卸载.command")
-        self.assertIn('Desktop/Claude 环境检查器.app', installer)
-        self.assertIn('Desktop/Claude 环境检查器.app', uninstaller)
-        self.assertIn('<string>Claude 环境检查器</string>', installer)
+        self.assertIn('Desktop/Claude Latch.app', installer)
+        self.assertIn('Desktop/Claude Latch.app', uninstaller)
+        self.assertIn('<string>Claude Latch</string>', installer)
 
     def test_windows_shortcut_uses_the_same_name(self):
-        self.assertIn(r'Desktop\Claude 环境检查器.lnk', read(INSTALL))
+        self.assertIn(r'Desktop\Claude Latch.lnk', read(INSTALL))
 
     def test_sha256sums_match_the_files_on_disk(self):
         """改了 core / 安装器 / 卸载器却忘了同步校验和,CI 第一步就会拒收。"""

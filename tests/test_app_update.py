@@ -3,7 +3,8 @@
 钉住方案(2026-11-25 §4/§6)的核心契约:
   1. 版本比较按数值比("1.8.2" < "1.8.10"),-dev 后缀忽略;
   2. app_auto_update 开关:默认开,显式 false 才关,坏配置按开(方向安全);
-  3. bundle 探测三位置(/Applications ~/Applications ~/Desktop),找不到明确报错;
+  3. bundle 探测三位置(/Applications ~/Applications ~/Desktop),新名优先并兼容旧名,
+     旧 bundle 更新成功后自动迁移为 Claude Latch.app;
   4. 换装端到端:下载 → sha256 校验(对照 SHA256SUMS-release.txt) → 解压去
      quarantine → 同卷 rename × 2 原子换装 → 自检(可执行/签名/版本号) →
      version.txt 落盘;
@@ -55,7 +56,7 @@ def make_fake_app(dst: Path, version: str, auto_relaunch: bool = False) -> None:
     info = {
         "CFBundleIdentifier": "local.claude-switcher",
         "CFBundleExecutable": "ClaudeSwitcher",
-        "CFBundleName": "Claude 环境检查器",
+        "CFBundleName": "Claude Latch",
         "CFBundleShortVersionString": version,
         "CFBundleVersion": version,
         "LSUIElement": True,
@@ -201,14 +202,28 @@ curl() {{
         self.assertIn("find-fail", run.stdout)
         # 放入 ~/Applications:命中
         run = self.run_harness(
-            f'mkdir -p "{self.apps_dir}/Claude 环境检查器.app"; '
+            f'mkdir -p "{self.apps_dir}/Claude Latch.app"; '
             'app_find_bundle && echo FOUND')
         self.assertIn("FOUND", run.stdout)
+
+    def test_find_bundle_prefers_new_name_over_legacy(self):
+        # 新名优先于旧名，即使旧名在更靠前的探测目录也不该抢走
+        run = self.run_harness(
+            f'mkdir -p "{self.home}/Desktop/Claude 环境检查器.app" '
+            f'"{self.apps_dir}/Claude Latch.app"; '
+            'app_find_bundle')
+        self.assertEqual(run.stdout.strip(), str(self.apps_dir / "Claude Latch.app"))
+        # 只有旧名时仍能命中，保证老用户可升级
+        import shutil
+        shutil.rmtree(self.apps_dir / "Claude Latch.app")
+        run = self.run_harness(
+            f'mkdir -p "{self.apps_dir}/Claude 环境检查器.app"; app_find_bundle')
+        self.assertEqual(run.stdout.strip(), str(self.apps_dir / "Claude 环境检查器.app"))
 
     # ---- version.txt 自愈(--check 也要落盘) ----
 
     def test_check_syncs_version_txt(self):
-        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "1.2.3")
+        make_fake_app(self.apps_dir / "Claude Latch.app", "1.2.3")
         run = self.run_harness('app_self_update "manual" "--check"; echo "rc=$?"',
                                remote_version="9.9.9")
         self.assertIn("App 有更新 1.2.3 → 9.9.9", run.stdout)
@@ -219,7 +234,7 @@ curl() {{
         self.assertEqual(vt.stat().st_mode & 0o777, 0o600)
 
     def test_check_up_to_date(self):
-        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "9.9.9")
+        make_fake_app(self.apps_dir / "Claude Latch.app", "9.9.9")
         run = self.run_harness('app_self_update "manual" "--check"', remote_version="9.9.9")
         self.assertIn("已是最新(9.9.9)", run.stdout)
         self.assertFalse((self.base / "app-update-fails").exists())
@@ -234,7 +249,7 @@ curl() {{
         if stage.exists():
             import shutil
             shutil.rmtree(stage)
-        bundle = stage / "Claude 环境检查器.app"
+        bundle = stage / "Claude Latch.app"
         make_fake_app(bundle, bundle_version)
         zip_path = stage / "app.zip"
         make_zip(stage, zip_path)
@@ -245,11 +260,11 @@ curl() {{
 
     def test_full_swap_success(self):
         zip_path, sums = self._prepare_release_zip("9.9.9")
-        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "1.0.0")
+        make_fake_app(self.apps_dir / "Claude Latch.app", "1.0.0")
         run = self.run_harness(
             'app_self_update "manual"; echo "rc=$?"; '
             'v=$(plutil -extract CFBundleShortVersionString raw '
-            f'"{self.apps_dir}/Claude 环境检查器.app/Contents/Info.plist"); echo "now=$v"',
+            f'"{self.apps_dir}/Claude Latch.app/Contents/Info.plist"); echo "now=$v"',
             zip_path=zip_path, sums=sums, remote_version="9.9.9")
         self.assertIn("rc=0", run.stdout, run.stderr[-500:])
         self.assertIn("已更新到 9.9.9", run.stdout)
@@ -257,16 +272,48 @@ curl() {{
         self.assertEqual((self.base / "version.txt").read_text(encoding="utf-8").strip(), "9.9.9")
         self.assertFalse((self.base / "app-update-disabled").exists(), "成功不得触发熔断")
         # 备份清理:成功后不得残留 .old-*
-        leftovers = list(self.apps_dir.glob("Claude 环境检查器.app.old-*"))
+        leftovers = list(self.apps_dir.glob("Claude Latch.app.old-*"))
         self.assertEqual(leftovers, [], "成功换装后旧 bundle 备份应被清理")
+
+    def test_legacy_bundle_migrates_to_claude_latch(self):
+        """从旧名 Claude 环境检查器.app 升级：成功后落到新名并清理旧 bundle。"""
+        zip_path, sums = self._prepare_release_zip("9.9.9")
+        legacy = self.apps_dir / "Claude 环境检查器.app"
+        make_fake_app(legacy, "1.0.0")
+        run = self.run_harness(
+            'app_self_update "manual"; echo "rc=$?"; '
+            'app_find_bundle',
+            zip_path=zip_path, sums=sums, remote_version="9.9.9")
+        self.assertIn("rc=0", run.stdout, run.stderr[-500:])
+        new_bundle = self.apps_dir / "Claude Latch.app"
+        self.assertTrue((new_bundle / "Contents/Info.plist").is_file())
+        self.assertFalse(legacy.exists(), "迁移成功后应清理旧名 bundle")
+        with open(new_bundle / "Contents/Info.plist", "rb") as f:
+            self.assertEqual(plistlib.load(f)["CFBundleShortVersionString"], "9.9.9")
+        self.assertIn(str(new_bundle), run.stdout)
+        self.assertEqual(list(self.apps_dir.glob("*.old-*")), [])
+
+    def test_legacy_bundle_rolls_back_on_selfcheck_failure(self):
+        """旧名迁移期间自检失败：必须把旧 bundle 放回原路径，不能丢。"""
+        zip_path, sums = self._prepare_release_zip("8.8.8", release_version="9.9.9")
+        legacy = self.apps_dir / "Claude 环境检查器.app"
+        make_fake_app(legacy, "1.0.0")
+        run = self.run_harness('app_self_update "manual"; echo "rc=$?"',
+                               zip_path=zip_path, sums=sums, remote_version="9.9.9")
+        self.assertIn("rc=1", run.stdout)
+        self.assertTrue((legacy / "Contents/Info.plist").is_file(), "失败后旧名 bundle 必须恢复")
+        self.assertFalse((self.apps_dir / "Claude Latch.app").exists())
+        with open(legacy / "Contents/Info.plist", "rb") as f:
+            self.assertEqual(plistlib.load(f)["CFBundleShortVersionString"], "1.0.0")
+        self.assertEqual(list(self.apps_dir.glob("*.old-*")), [])
 
     def test_full_swap_from_old_gui_schedules_relaunch(self):
         """旧版 App 的 relaunchApp() 改不到：换装成功后由新核心接手重启。"""
         zip_path, sums = self._prepare_release_zip("9.9.9")
-        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "1.0.0")
+        make_fake_app(self.apps_dir / "Claude Latch.app", "1.0.0")
         run = self.run_harness(
             'ps() { case "$*" in '
-            '"-p $PPID -o comm=") echo "/Volumes/Fake/Claude 环境检查器.app/Contents/MacOS/ClaudeSwitcher" ;; '
+            '"-p $PPID -o comm=") echo "/Volumes/Fake/Claude Latch.app/Contents/MacOS/ClaudeSwitcher" ;; '
             '*) echo "" ;; esac; }; '
             'app_schedule_relaunch() { echo "SCHEDULED pid=$1 bundle=$2 log=$3"; }; '
             'app_self_update "manual"; echo "rc=$?"',
@@ -274,19 +321,19 @@ curl() {{
         self.assertIn("rc=0", run.stdout, run.stderr[-500:])
         self.assertIn("正在自动重启 App 到新版", run.stdout)
         self.assertIn("SCHEDULED pid=", run.stdout, "旧 App 必须交给核心 helper 重启")
-        self.assertIn("bundle=" + str(self.apps_dir / "Claude 环境检查器.app"), run.stdout)
+        self.assertIn("bundle=" + str(self.apps_dir / "Claude Latch.app"), run.stdout)
         self.assertIn("log=" + str(self.base / "update.log"), run.stdout)
-        with open(self.apps_dir / "Claude 环境检查器.app/Contents/Info.plist", "rb") as f:
+        with open(self.apps_dir / "Claude Latch.app/Contents/Info.plist", "rb") as f:
             self.assertEqual(plistlib.load(f)["CFBundleShortVersionString"], "9.9.9")
 
     def test_full_swap_from_new_gui_does_not_double_relaunch(self):
         """新版 App 自己会调 relaunchApp()：核心不得再派第二个 helper 抢着 open。"""
         zip_path, sums = self._prepare_release_zip("9.9.9")
-        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "1.0.0",
+        make_fake_app(self.apps_dir / "Claude Latch.app", "1.0.0",
                       auto_relaunch=True)
         run = self.run_harness(
             'ps() { case "$*" in '
-            '"-p $PPID -o comm=") echo "/Volumes/Fake/Claude 环境检查器.app/Contents/MacOS/ClaudeSwitcher" ;; '
+            '"-p $PPID -o comm=") echo "/Volumes/Fake/Claude Latch.app/Contents/MacOS/ClaudeSwitcher" ;; '
             '*) echo "" ;; esac; }; '
             'app_schedule_relaunch() { echo "SHOULD_NOT_SCHEDULE"; }; '
             'app_self_update "manual"; echo "rc=$?"',
@@ -299,7 +346,7 @@ curl() {{
     def test_terminal_update_app_does_not_autorestart(self):
         """终端/LaunchAgent 跑 update-app：没有父 App 可重启，也不该猜。"""
         zip_path, sums = self._prepare_release_zip("9.9.9")
-        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "1.0.0")
+        make_fake_app(self.apps_dir / "Claude Latch.app", "1.0.0")
         run = self.run_harness(
             'ps() { case "$*" in "-p $PPID -o comm=") echo "/bin/zsh" ;; '
             '"-p $PPID -o ppid=") echo "1" ;; *) echo "" ;; esac; }; '
@@ -314,7 +361,7 @@ curl() {{
         """App 直接起 bash 时父进程就是 ClaudeSwitcher；隔一层包装也认得出。"""
         run = self.run_harness(
             'ps() { case "$*" in '
-            '"-p $PPID -o comm=") echo "/Volumes/Fake/Claude 环境检查器.app/Contents/MacOS/ClaudeSwitcher" ;; '
+            '"-p $PPID -o comm=") echo "/Volumes/Fake/Claude Latch.app/Contents/MacOS/ClaudeSwitcher" ;; '
             '*) echo "" ;; esac; }; '
             'got=$(app_parent_gui_pid) && echo "found=$got" || echo "miss"')
         self.assertRegex(run.stdout, r"found=\d+")
@@ -323,7 +370,7 @@ curl() {{
             'ps() { case "$*" in '
             '"-p $PPID -o comm=") echo "/bin/zsh" ;; '
             '"-p $PPID -o ppid=") echo "777" ;; '
-            '"-p 777 -o comm=") echo "/Volumes/Fake/Claude 环境检查器.app/Contents/MacOS/ClaudeSwitcher" ;; '
+            '"-p 777 -o comm=") echo "/Volumes/Fake/Claude Latch.app/Contents/MacOS/ClaudeSwitcher" ;; '
             '*) echo "" ;; esac; }; '
             'got=$(app_parent_gui_pid) && echo "found=$got" || echo "miss"')
         self.assertIn("found=777", run.stdout)
@@ -337,7 +384,7 @@ curl() {{
     def test_schedule_relaunch_kills_old_pid_and_opens_new_bundle(self):
         """helper 端到端：等脚本返回 → SIGTERM 旧进程 → open 新包 → 写 update.log。"""
         import time
-        bundle = self.apps_dir / "Claude 环境检查器.app"
+        bundle = self.apps_dir / "Claude Latch.app"
         bundle.mkdir()
         open_log = Path(self.tmp) / "open-args"
         fake_open = Path(self.tmp) / "fake-open"
@@ -390,8 +437,8 @@ curl() {{
         zip_path, sums = self._prepare_release_zip("9.9.9")
         # sums 与 zip 不匹配(校验必败)
         wrong_sums = "0" * 64 + "  ClaudeSwitcher-9.9.9-macos-universal-app-only.zip\n"
-        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "1.0.0")
-        old_plist = self.apps_dir / "Claude 环境检查器.app/Contents/Info.plist"
+        make_fake_app(self.apps_dir / "Claude Latch.app", "1.0.0")
+        old_plist = self.apps_dir / "Claude Latch.app/Contents/Info.plist"
         with open(old_plist, "rb") as f:
             old_version = plistlib.load(f)["CFBundleShortVersionString"]
         run = self.run_harness('app_self_update "manual"; echo "rc=$?"',
@@ -405,7 +452,7 @@ curl() {{
     def test_selfcheck_failure_rolls_back_then_circuit_breaks(self):
         # 包内版本 ≠ 目标版本 → 校验通过但自检失败 → 回滚;第二次 → 熔断哨兵
         zip_path, sums = self._prepare_release_zip("8.8.8", release_version="9.9.9")
-        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "1.0.0")
+        make_fake_app(self.apps_dir / "Claude Latch.app", "1.0.0")
         run = self.run_harness(
             'app_self_update "manual"; echo "rc1=$?"; '
             'app_self_update "manual"; echo "rc2=$?"; '
@@ -414,13 +461,13 @@ curl() {{
         self.assertIn("rc1=1", run.stdout)
         self.assertIn("rc2=1", run.stdout)
         self.assertIn("BREAKER=on", run.stdout, "连续 2 轮失败必须熔断")
-        with open(self.apps_dir / "Claude 环境检查器.app/Contents/Info.plist", "rb") as f:
+        with open(self.apps_dir / "Claude Latch.app/Contents/Info.plist", "rb") as f:
             self.assertEqual(plistlib.load(f)["CFBundleShortVersionString"], "1.0.0",
                              "回滚后必须是旧版本")
 
     def test_circuit_breaker_auto_skips_manual_heals(self):
         # 熔断后 --auto SKIP;手动执行成功(换正常包)后哨兵解除
-        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "1.0.0")
+        make_fake_app(self.apps_dir / "Claude Latch.app", "1.0.0")
         zip_path, sums = self._prepare_release_zip("9.9.9")
         run = self.run_harness(
             f'touch "{self.base}/app-update-disabled"; '
@@ -434,7 +481,7 @@ curl() {{
         self.assertIn("STILL=off", run.stdout, "手动成功后熔断哨兵应解除")
 
     def test_auto_respects_switch(self):
-        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "1.0.0")
+        make_fake_app(self.apps_dir / "Claude Latch.app", "1.0.0")
         zip_path, sums = self._prepare_release_zip("9.9.9")
         run = self.run_harness(
             f'printf \'{{"app_auto_update": false}}\' > "{self.base}/checks.json"; '
@@ -447,13 +494,13 @@ curl() {{
             f'printf \'{{"app_auto_update": false}}\' > "{self.base}/checks.json"; '
             'app_self_update "manual" >/dev/null; echo "rc=$?"; '
             'v=$(plutil -extract CFBundleShortVersionString raw '
-            f'"{self.apps_dir}/Claude 环境检查器.app/Contents/Info.plist"); echo "now=$v"',
+            f'"{self.apps_dir}/Claude Latch.app/Contents/Info.plist"); echo "now=$v"',
             zip_path=zip_path, sums=sums, remote_version="9.9.9")
         self.assertIn("rc=0", run.stdout)
         self.assertIn("now=9.9.9", run.stdout, "开关不得限制手动显式更新")
 
     def test_busy_guard_skips(self):
-        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "1.0.0")
+        make_fake_app(self.apps_dir / "Claude Latch.app", "1.0.0")
         zip_path, sums = self._prepare_release_zip("9.9.9")
         # 在 harness 里起一个匹配 busy 模式的假进程
         fake_core = Path(self.tmp) / "claude-switch.sh"
@@ -465,7 +512,7 @@ curl() {{
             run = self.run_harness(
                 'app_self_update "manual"; echo "rc=$?"; '
                 'v=$(plutil -extract CFBundleShortVersionString raw '
-                f'"{self.apps_dir}/Claude 环境检查器.app/Contents/Info.plist"); echo "now=$v"',
+                f'"{self.apps_dir}/Claude Latch.app/Contents/Info.plist"); echo "now=$v"',
                 zip_path=zip_path, sums=sums, remote_version="9.9.9",
                 busy_stub=False)
             self.assertIn("本轮跳过 App 更新", run.stdout)
@@ -476,18 +523,18 @@ curl() {{
             proc.wait()
 
     def test_low_disk_aborts(self):
-        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "1.0.0")
+        make_fake_app(self.apps_dir / "Claude Latch.app", "1.0.0")
         zip_path, sums = self._prepare_release_zip("9.9.9")
         run = self.run_harness('app_self_update "manual"; echo "rc=$?"',
                                zip_path=zip_path, sums=sums,
                                remote_version="9.9.9", disk_free_mb=100)
         self.assertIn("磁盘余量不足", run.stdout)
         self.assertIn("rc=1", run.stdout)
-        with open(self.apps_dir / "Claude 环境检查器.app/Contents/Info.plist", "rb") as f:
+        with open(self.apps_dir / "Claude Latch.app/Contents/Info.plist", "rb") as f:
             self.assertEqual(plistlib.load(f)["CFBundleShortVersionString"], "1.0.0")
 
     def test_network_fail_no_bundle_touch(self):
-        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "1.0.0")
+        make_fake_app(self.apps_dir / "Claude Latch.app", "1.0.0")
         zip_path, sums = self._prepare_release_zip("9.9.9")
         # curl 全部失败:latest 拿不到 → 直接失败;旧 bundle 不动
         run = self.run_harness('app_self_update "manual"; echo "rc=$?"',
@@ -497,7 +544,7 @@ curl() {{
         self.assertIn("rc=1", run.stdout)
 
     def test_download_retry_then_giveup(self):
-        make_fake_app(self.apps_dir / "Claude 环境检查器.app", "1.0.0")
+        make_fake_app(self.apps_dir / "Claude Latch.app", "1.0.0")
         zip_path, sums = self._prepare_release_zip("9.9.9")
         # 前 2 次 zip 下载失败(第 1 次 latest 成功,2/3 是 zip 失败,第 4 次起恢复)
         # → 两次尝试都碰上失败 → 放弃
@@ -505,7 +552,7 @@ curl() {{
                                zip_path=zip_path, sums=sums,
                                remote_version="9.9.9", curl_fail=3)
         self.assertIn("两次未过", run.stdout)
-        with open(self.apps_dir / "Claude 环境检查器.app/Contents/Info.plist", "rb") as f:
+        with open(self.apps_dir / "Claude Latch.app/Contents/Info.plist", "rb") as f:
             self.assertEqual(plistlib.load(f)["CFBundleShortVersionString"], "1.0.0")
 
     # ---- 接线 ----

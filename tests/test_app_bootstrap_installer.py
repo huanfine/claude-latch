@@ -107,7 +107,7 @@ class AppBootstrapInstallerTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertTrue((home / ".local/bin/claude-switch.sh").is_file())
             self.assertTrue((home / ".claude-switcher/version.txt").is_file())
-            self.assertFalse((home / "Desktop/Claude 环境检查器.app").exists())
+            self.assertFalse((home / "Desktop/Claude Latch.app").exists())
             self.assertFalse((tmp / "swiftc-called").exists(), "GUI 模式不能要求 Xcode")
             self.assertFalse((tmp / "pkill-called").exists(), "GUI 模式不能结束当前 App")
 

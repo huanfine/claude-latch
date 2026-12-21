@@ -1,8 +1,8 @@
 <div align="center">
 
-# ClaudeSwitcher
+# Claude Latch
 
-**A fail-closed account environment manager — stop real-IP leaks before Claude ever launches**
+**Account Environment Guard — a fail-closed account environment manager that stops real-IP leaks before Claude ever launches**
 
 [中文](README.md) · [Documentation map (中文)](docs/README.md) · [Troubleshooting (中文)](docs/troubleshooting.md) · [Releases](https://github.com/huanfine/claude-switcher/releases)
 
@@ -11,7 +11,7 @@
 [![Windows](https://img.shields.io/badge/Windows-Beta-lightgrey.svg)](windows/)
 [![Linux](https://img.shields.io/badge/Linux-Beta-lightgrey.svg)](linux/)
 
-<img src="assets/icon-256.png" width="128" alt="ClaudeSwitcher">
+<img src="assets/icon-256.png" width="128" alt="Claude Latch">
 
 </div>
 
@@ -21,14 +21,14 @@
 
 Sixteen environment checks run before Claude starts. If a blocking check fails, Claude is never launched. Once you are cleared, a runtime watchdog watches the egress and stops Claude the moment it changes. Accounts switch by whole-directory snapshot (eight independent profiles, A–H) instead of repeated sign-ins.
 
-The desktop window is titled **Claude 环境检查器**; `ClaudeSwitcher` stays the repository, CLI script, and build-artifact name. The CLI entry point is `~/.local/bin/claude-switch.sh`. The UI is a single-file SwiftUI app — no Xcode project, no third-party dependencies.
+The product is **Claude Latch**; its full name is **Claude Latch 账号环境守卫** (Account Environment Guard), which is also the desktop window title. For upgrade compatibility, the repository, CLI script, data directory, bundle ID, and build artifacts keep the `claude-switcher` / `ClaudeSwitcher` names. The CLI entry point is `~/.local/bin/claude-switch.sh`. The UI is a single-file SwiftUI app — no Xcode project, no third-party dependencies.
 
 **Start here**: [Quick start](#quick-start) → [The 16 checks](#the-16-checks) → [Install](#install) → [Usage](#usage). For problems check the [troubleshooting guide (中文)](docs/troubleshooting.md); deep details live in the [documentation map (中文)](docs/README.md).
 
 ## Quick start
 
 1. Download `*-macos-universal-full.dmg` from the [latest release](https://github.com/huanfine/claude-switcher/releases/latest).
-2. Drag **Claude 环境检查器.app** into **Applications**, open it for the first time, and approve the one-time administrator prompt.
+2. Drag **Claude Latch.app** into **Applications**, open it for the first time, and approve the one-time administrator prompt.
 3. Wait for the 16 checks to finish. Click **一键修复** for fixable red items; network-dependent items (egress IP, ASN, IP purity, ecosystem reachability) require a different node.
 
 If you cannot open the DMG, use `*-macos-universal-full.zip` and drag the app over in the same way. The full package embeds the core script, STUN probe, daemons, and installer — no Xcode or terminal setup is needed.
@@ -145,7 +145,7 @@ This project manages local environments and login states for multiple Claude acc
 
 ### Option 1: drag the app into Applications (recommended)
 
-Download `*-macos-universal-full.dmg` from the [latest release](https://github.com/huanfine/claude-switcher/releases/latest), open the disk image, drag **Claude 环境检查器.app** into **Applications**, then open the app for the first time.
+Download `*-macos-universal-full.dmg` from the [latest release](https://github.com/huanfine/claude-switcher/releases/latest), open the disk image, drag **Claude Latch.app** into **Applications**, then open the app for the first time.
 
 What happens next:
 
@@ -186,16 +186,18 @@ Admin authorization is only for system directories. **Core-only sync** (when the
 ### Upgrading an existing install
 
 1. Download `*-macos-universal-full.dmg` from the [latest release](https://github.com/huanfine/claude-switcher/releases/latest).
-2. Drag the new app into Applications to replace the old one; **fully quit** the old menu-bar app and reopen.
+2. Drag **Claude Latch.app** into Applications; **fully quit** the old menu-bar app and reopen. If you previously installed `Claude 环境检查器.app`, delete the old app so there are not two copies.
 3. Verify version and hash:
 
 ```bash
-plutil -extract CFBundleShortVersionString raw "/Applications/Claude 环境检查器.app/Contents/Info.plist"
+plutil -extract CFBundleShortVersionString raw "/Applications/Claude Latch.app/Contents/Info.plist"
 shasum -a 256 "$HOME/.local/bin/claude-switch.sh"
 curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/SHA256SUMS | grep 'core/claude-switch.sh'
 ```
 
 **Never copy a hard-coded hash from documentation** — the core script changes with fixes. After upgrading, click **一键修复** once so pinned rules realign with the new core.
+
+If you use **立即更新** inside the old app, the new core migrates `Claude 环境检查器.app` to `Claude Latch.app` automatically after the core update.
 
 For core-only changes use `scripts/upgrade-core.sh`; when both app and core changed, dragging the new app is simpler.
 
@@ -440,4 +442,4 @@ See the **[troubleshooting guide (中文)](docs/troubleshooting.md)** for full s
 
 Based on [YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher) (MIT License); original copyright and license remain in [LICENSE](LICENSE). UI rework, expanded checks, node scanning, and documentation maintenance since November 2026 are maintained by huanfine.
 
-MIT © Claude Switcher Contributors
+MIT © Claude Latch Contributors

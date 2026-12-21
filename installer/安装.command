@@ -1,5 +1,5 @@
 #!/bin/bash
-# Claude 切换器 - 通用安装程序 (macOS)
+# Claude Latch 账号环境守卫 - 通用安装程序 (macOS)
 FROM_APP=0
 CORE_ONLY=0
 while [ "$#" -gt 0 ]; do
@@ -111,7 +111,7 @@ trap cleanup_app_install EXIT
 # 中文目录名可能被某些解压工具弄成乱码,所以依次试正式名 / ASCII 名 / 通配,
 # 绝不能因为名字对不上就退回需要 Xcode 的编译路径。
 PREBUILT_APP=""
-for _candidate in "$REPO/Claude 环境检查器.app" "$REPO/ClaudeSwitcher.app" "$REPO"/*.app; do
+for _candidate in "$REPO/Claude Latch.app" "$REPO/Claude 环境检查器.app" "$REPO/ClaudeSwitcher.app" "$REPO"/*.app; do
     [ -x "$_candidate/Contents/MacOS/ClaudeSwitcher" ] || continue
     PREBUILT_APP="$_candidate"
     break
@@ -121,7 +121,7 @@ USE_PREBUILT=0
 [ "$FROM_APP" -eq 1 ] && USE_PREBUILT=1
 if [ "$FROM_APP" -eq 0 ]; then clear; fi
 echo "=================================="
-echo "  Claude 账号切换器 · 安装程序"
+echo "  Claude Latch 账号环境守卫 · 安装程序"
 echo "=================================="
 echo ""
 
@@ -505,10 +505,10 @@ if [ "$FROM_APP" -eq 1 ]; then
     echo "✓ 正在使用已拖入 Applications 的 App,不再复制或编译界面"
 else
 APP_VERSION="${APP_VERSION:-0.0.0-dev}"
-APP="$H/Desktop/Claude 环境检查器.app"
+APP="$H/Desktop/Claude Latch.app"
 mkdir -p "$H/Desktop"
 pkill -x ClaudeSwitcher 2>/dev/null
-rm -rf "$APP"
+rm -rf "$APP" "$H/Desktop/Claude 环境检查器.app" "$H/Desktop/ClaudeSwitcher.app"
 if [ "$USE_PREBUILT" -eq 1 ]; then
     ditto "$PREBUILT_APP" "$APP" || {
         echo "✗ 随包 App 复制失败,请重新解压安装包"; read -n 1 -s -r -p "按任意键退出..."; exit 1; }
@@ -547,8 +547,8 @@ cat > "$APP/Contents/Info.plist" <<EOF
 <dict>
 	<key>CFBundleExecutable</key><string>ClaudeSwitcher</string>
 	<key>CFBundleIdentifier</key><string>local.claude-switcher</string>
-	<key>CFBundleName</key><string>Claude 环境检查器</string>
-	<key>CFBundleDisplayName</key><string>Claude 环境检查器</string>
+	<key>CFBundleName</key><string>Claude Latch</string>
+	<key>CFBundleDisplayName</key><string>Claude Latch</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>$APP_VERSION</string>
 	<key>CFBundleVersion</key><string>$APP_VERSION</string>
@@ -664,7 +664,7 @@ if [ "$FROM_APP" -eq 1 ]; then
     echo "  ✅ 系统组件安装完成,返回 App 继续检查"
 else
     echo "  ✅ 安装完成!"
-    echo "  使用: 双击桌面「Claude 环境检查器」"
+    echo "  使用: 双击桌面「Claude Latch」"
     echo "  首次使用: 打开后选账号A(自动收编当前登录)"
     echo "  换了其他国家节点后: 运行 claude-switch.sh set-region 一键重新适配"
     echo "  自动更新已启用(每12小时检查一次),也可手动: claude-switch.sh update"

@@ -54,8 +54,9 @@ def render_notes(version: str, section: str) -> str:
 
 ## 安装与升级
 
-- 推荐下载 `ClaudeSwitcher-{version}-macos-universal-full.dmg`（或同版本 `.zip`）：拖入「应用程序」，首次打开按提示授权。
-- 已安装用户可在 App 内点「检查更新」→「立即更新」，或下载新版覆盖安装。
+- 推荐下载 `ClaudeSwitcher-{version}-macos-universal-full.dmg`（或同版本 `.zip`）：把 **Claude Latch.app** 拖入「应用程序」，首次打开按提示授权。
+- 已安装用户可在 App 内点「检查更新」→「立即更新」，或下载新版覆盖安装；旧版 `Claude 环境检查器.app` 会在更新成功后自动迁移为 `Claude Latch.app`。
+- 本版本产品名为 **Claude Latch**，全称 **Claude Latch 账号环境守卫**。
 - 发布资产完整性见 `SHA256SUMS-release.txt`（随本 Release 提供）。
 
 **文档**：[README]({REPO}/blob/main/README.md) · [文档地图]({REPO}/blob/main/docs/README.md) · [排障手册]({REPO}/blob/main/docs/troubleshooting.md) · [完整变更记录]({REPO}/blob/main/CHANGELOG.md)

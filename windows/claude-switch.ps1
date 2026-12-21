@@ -1,4 +1,4 @@
-﻿# Claude 账号切换器 - Windows 核心脚本
+﻿# Claude Latch 账号环境守卫 - Windows 核心脚本
 # 用法: powershell -NoProfile -File claude-switch.ps1 check|checkdetail|status|switch A|B|C|D|fix|set-region|set-client|check-update|update-now
 # 报告: checkdetail --json | report [报告]
 $ErrorActionPreference = 'Continue'

@@ -16,7 +16,7 @@ PACKAGER = PROJECT / "scripts/package-macos.sh"
 WORKFLOW = PROJECT / ".github/workflows/release.yml"
 README = PROJECT / "README.md"
 
-APP_NAME = "Claude 环境检查器.app"
+APP_NAME = "Claude Latch.app"
 PAYLOAD_REL = f"{APP_NAME}/Contents/Resources/InstallerPayload"
 APP_REL = f"{APP_NAME}/Contents/MacOS/ClaudeSwitcher"
 
@@ -182,7 +182,7 @@ class FullPackageTests(unittest.TestCase):
 
     def test_full_zip_contains_only_self_contained_app_and_note(self):
         script = PACKAGER.read_text()
-        self.assertIn('ditto "$APP" "$FULL_ROOT/Claude 环境检查器.app"', script)
+        self.assertIn('ditto "$APP" "$FULL_ROOT/Claude Latch.app"', script)
         self.assertIn('cp "$NOTE" "$FULL_ROOT/安装说明.txt"', script)
         self.assertNotIn('ditto "$KIT_ROOT" "$FULL_ROOT"', script)
         self.assertNotIn('ditto "$APP" "$FULL_ROOT/ClaudeSwitcher.app"', script)
@@ -217,7 +217,7 @@ class FullPackageTests(unittest.TestCase):
             command = src / "install.command"
             command.write_text("#!/bin/sh\nexit 0\n")
             command.chmod(0o755)
-            (src / APP_NAME).mkdir()
+            (src / "中文目录").mkdir()
             out = tmp / "out.zip"
             proc = subprocess.run(
                 [sys.executable, str(maker), str(src), str(out), "TOP"],
@@ -225,7 +225,7 @@ class FullPackageTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             with zipfile.ZipFile(out) as zf:
-                info = zf.getinfo(f"TOP/{APP_NAME}/")
+                info = zf.getinfo("TOP/中文目录/")
                 self.assertTrue(info.flag_bits & 0x800)
                 command_info = zf.getinfo("TOP/install.command")
                 self.assertTrue(command_info.external_attr >> 16 & 0o111)

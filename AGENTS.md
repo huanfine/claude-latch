@@ -8,7 +8,7 @@
 
 ## 你的任务
 
-帮助用户在 macOS 上安装并配置「Claude 环境检查器」：一个带环境安检的 Claude 账号启动/切换工具。目标状态是：**用户把 App 拖入「应用程序」后首次打开，16 项检查均已完成，硬性安全项全部通过；仅用户显式配置的非关键项可显示跳过或警告，且可以正常启动 Claude**。
+帮助用户在 macOS 上安装并配置「Claude Latch 账号环境守卫」（产品名 **Claude Latch**）：一个带环境安检的 Claude 账号启动/切换工具。目标状态是：**用户把 App 拖入「应用程序」后首次打开，16 项检查均已完成，硬性安全项全部通过；仅用户显式配置的非关键项可显示跳过或警告，且可以正常启动 Claude**。
 
 ## 开始之前：必须先确认的前置条件
 
@@ -60,7 +60,7 @@
 
 ## 安装步骤
 
-首选引导用户下载 Releases 的 `*-full.dmg`，把「Claude 环境检查器.app」拖入「应用程序」。首次打开时 App 会校验 `Contents/Resources/InstallerPayload/SHA256SUMS`，再以 `installer/install.command --from-app` 安装核心与守护，通过一次管理员授权完成后自动继续检查。完整包不再提供 `INSTALL.command` 或隐藏安装目录；`--from-app` 不复制或编译 App、不结束当前 App、不等待终端输入。
+首选引导用户下载 Releases 的 `*-full.dmg`，把「Claude Latch.app」拖入「应用程序」。首次打开时 App 会校验 `Contents/Resources/InstallerPayload/SHA256SUMS`，再以 `installer/install.command --from-app` 安装核心与守护，通过一次管理员授权完成后自动继续检查。完整包不再提供 `INSTALL.command` 或隐藏安装目录；`--from-app` 不复制或编译 App、不结束当前 App、不等待终端输入。
 
 `*-full.zip` 解压后同样拖 App 安装。只有需要现场编译或在多个代理组中手动选择时，才使用 installer-kit 的 `INSTALL.command`。App 模式遇到多个代理组或地区探测失败会明确退出，绝不静默猜测；管理员授权取消会回滚本次新建的核心文件。
 
@@ -73,7 +73,7 @@
 5. 参照 `daemons/` 目录的模板，物化保镖与时区巡检脚本（把 `__HOME__` / `__TZ_TARGET__` / `__PROXY_MODE__` / `__FAKE_PREFIX__` / `__LOG_DIR__` 替换为实际值；`__FAKE_PREFIX__` 由核心 `fake-prefix` 按 env.json 的 fake-ip 网段算出，不能退回写死 `198.18.`），用 sudo 装入 **root 所有的** `/Library/Application Support/claude-switcher/`（chown root:wheel、chmod 755，用户态不可写防提权）；`local.claude-bodyguard` / `local.tz-watchdog` 两个 LaunchDaemon 安装到 `/Library/LaunchDaemons/`（plist 的 ProgramArguments 已写死指向系统目录，直接 cp 即可）。自动更新 `local.claude-update` 是**用户态 LaunchAgent**：plist 放 `~/Library/LaunchAgents/`，用 `launchctl bootstrap gui/$(id -u)` 注册，不走 root（模板 `daemons/local.claude-update.plist`，每 12 小时跑一次 `update --auto`）
 6. 现场编译界面 App（需要 Xcode 命令行工具，必须带 `-target` 否则新 SDK 产物在老系统拒启动）：
    ```bash
-   swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" app/main.swift -o "Claude 环境检查器.app/Contents/MacOS/ClaudeSwitcher" -framework SwiftUI -framework AppKit -framework WebKit
+   swiftc -O -parse-as-library -target "$(uname -m)-apple-macos13.0" app/main.swift -o "Claude Latch.app/Contents/MacOS/ClaudeSwitcher" -framework SwiftUI -framework AppKit -framework WebKit
    ```
    图标用 `assets/icon-2048.png` 经 sips 生成 iconset 再 `iconutil -c icns` 打进 `Contents/Resources/AppIcon.icns`，`Info.plist` 声明 `CFBundleIconFile`，最后 `codesign --force --deep -s -`
 7. Clash Verge 模式下通过核心脚本的 `write-merge-rules` 隐藏入口生成「全局扩展脚本」(profiles/Script.js)，直接前置 `config.rules`，保留已有 main，备份并迁移 Merge.yaml 中本项目旧标记块；重启 Clash Verge 后必须验证内核 `/rules`。其他客户端提示用户自行添加 DOMAIN-SUFFIX 置顶规则
@@ -168,6 +168,12 @@
 - **绑定优先于本次最优**：`BEST` 是「现在谁更干净」的比较结果，绑定是「这个身份就该走这条线」的声明，后者不能被一次扫描盖掉。所以 `node_apply` 支持显式叶子（`node-apply <leaf>`），无参时才取报告里的 `BEST`。绑定存 `$BASE/slot-node/<A-H>`，格式 `selector<TAB>leaf<TAB>epoch`，**不存分数**；命令族 `slot-node list|get|set|clear`。界面在槽位卡右上角给常驻的链接图标菜单，选项只来自最近一次报告的 `CURRENT` / `TOP1-3`，不让人手敲节点名。
 - 界面读绑定是直接读盘（`VM.loadSlotNodes`），核心脚本负责写。两处各自拼同一个路径，改动必须同步；`tests/test_cli_slot.py::SlotNodeBindingTests` 钉着这条契约。跟 `probeSlotLogin` 一样，读取属于显示需求，不塞进 `status` 的输出契约。
 - 守护归 App 管、切换归脚本管：App 先 `stopWatch()`，`node-apply` 不杀 App 持有的守护（否则 App 会误报「守护意外退出」），切完由 `checkEnvironment` 通过后自动 `startWatch()`。已建立的连接不会迁移；只对 `Selector` 生效，`URLTest` / `Fallback` 会被自动选路覆盖。
+
+## 品牌与路径兼容（1.8.37-dev 起）
+
+- 展示名统一为 **Claude Latch**，全称 **Claude Latch 账号环境守卫**；桌面 App 为 `Claude Latch.app`，窗口标题用全称，菜单栏 App 标题用全称。
+- 技术标识不改，避免断掉升级链：仓库 `claude-switcher`、CLI `claude-switch.sh`、数据目录 `~/.claude-switcher/`、bundle id `local.claude-switcher`、可执行文件 `ClaudeSwitcher`、launchd 标签 `local.claude-*`、发布资产名 `ClaudeSwitcher-*`。
+- `app_find_bundle` 新名优先，旧 `Claude 环境检查器.app` / `ClaudeSwitcher.app` 仍可被发现；`update-app` 成功后迁移到同目录 `Claude Latch.app` 并清理旧 bundle，自检失败回滚到原路径。改这段时必须保留 `tests/test_app_update.py` 的迁移/回滚用例。
 
 ## 界面与核心的版本契约（新 App + 旧脚本）
 
@@ -386,7 +392,7 @@ App 退出时必须 `stopWatch()`。App 关了而巡检还在杀 Claude，是最
 | TUN 网卡消失、出口变回国内 | **Clash Verge 更新/异常重启会把 `enable_tun_mode` 重置为 false** | 退出 App → 改 `verge.yaml` 为 true → 重启 App。切换器的一键修复已内置此逻辑 |
 | 时区总是自己变回去 | macOS 自动时区或未知程序改动 | 巡检会自动回滚；查 `/var/log/claude-switcher/tz-watchdog.log`（旧安装件仍在 `~/Library/Logs/tz-watchdog.log`）留痕 |
 | 检查结果显示 0/11、数据为空 | 中文日志被 `cut -c` 按字节截断产生非法 UTF-8，Swift 严格解码整体失败 | 脚本必须 `export LC_ALL=en_US.UTF-8`；界面端用容错解码 `String(decoding:as:)` |
-| 修改 App 后界面没变化 | 菜单栏版本关闭窗口仅隐藏；`pkill` 匹配中文路径还可能因 Unicode NFD 编码失配而静默失败 | 先从盾牌菜单选「退出 Claude 环境检查器」，再替换 App；开发排障也可按进程名退出测试实例。不要把关窗改回退出，以免破坏菜单栏驻留 |
+| 修改 App 后界面没变化 | 菜单栏版本关闭窗口仅隐藏；`pkill` 匹配中文路径还可能因 Unicode NFD 编码失配而静默失败 | 先从盾牌菜单选「退出 Claude Latch」，再替换 App；开发排障也可按进程名退出测试实例。不要把关窗改回退出，以免破坏菜单栏驻留 |
 | headless Chrome 做 WebRTC 检测无结果 | headless 模式 ICE 子系统不产出候选 | 不要走浏览器路线，用本项目的纯 Python STUN 探针 |
 | 代理节点报错但流量没泄漏 | 节点被重置时隧道内请求失败≠泄漏；Fail-Closed 下流量只断不绕 | 换线路即可 |
 | 点「启动 / 切换账号」0 秒失败，槽位卡却写着「当前 · 运行中」 | Claude 桌面版开着 Code 会话时，内嵌 CLI 的进程名也叫 `claude`，旧判据把它当成终端 CLI | 1.8.22-dev 起判据排除 `claude-code-fixed/` 下的进程；旧版本先在桌面版里关掉所有 Code 会话。另外「运行中」包含「进程在、窗口不在」——只关窗口不等于退出应用 |
@@ -496,7 +502,7 @@ Linux 用户使用 `linux/` 下的 bash 版本。**开始之前必须先理解�
 **除非维护者在当次对话中明确要求，否则不得更新/部署维护者本机的已安装版本。** 具体包括：
 
 - 不得覆盖 `~/.local/bin/claude-switch.sh`、`~/.local/bin/local.claude-*.plist`
-- 不得重新编译或替换桌面 App（安装器、`scripts/package-macos.sh` 与 Windows 快捷方式统一为 `~/Desktop/Claude 环境检查器.app` / 「Claude 环境检查器」；窗口标题同名）
+- 不得重新编译或替换桌面 App（安装器、`scripts/package-macos.sh` 与 Windows 快捷方式统一为 `Claude Latch.app` / 「Claude Latch」；窗口标题为全称「Claude Latch 账号环境守卫」）
 - 不得改动 `/Library/Application Support/claude-switcher/`、`/Library/LaunchDaemons/local.claude-*`、`~/Library/LaunchAgents/local.claude-*`
 - 不得触发本机 `update`、不得执行安装器/卸载器
 

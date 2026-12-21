@@ -1,4 +1,4 @@
-﻿# Claude 切换器 Windows 版 - 安装器
+﻿# Claude Latch 账号环境守卫 - Windows 安装器
 # 右键 -> 使用 PowerShell 以管理员身份运行(或在管理员 PowerShell 里执行)
 $ErrorActionPreference = 'Stop'
 $BASE = "$env:USERPROFILE\.claude-switcher"
@@ -8,7 +8,7 @@ $CLASH_DIR = @(
 ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 Write-Host "==================================" -ForegroundColor Cyan
-Write-Host "  Claude 账号切换器 · Windows 安装" -ForegroundColor Cyan
+Write-Host "  Claude Latch 账号环境守卫 · Windows 安装" -ForegroundColor Cyan
 Write-Host "==================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -290,7 +290,8 @@ Write-Host "[OK] 核心文件已安装到 $BASE (代理模式: $PROXY_MODE)" -Fo
 
 # ---- 5. 桌面快捷方式 ----
 $ws = New-Object -ComObject WScript.Shell
-$sc = $ws.CreateShortcut("$env:USERPROFILE\Desktop\Claude 环境检查器.lnk")
+Remove-Item "$env:USERPROFILE\Desktop\Claude 环境检查器.lnk" -ErrorAction SilentlyContinue
+$sc = $ws.CreateShortcut("$env:USERPROFILE\Desktop\Claude Latch.lnk")
 $sc.TargetPath = "powershell.exe"
 $sc.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$BASE\SwitcherUI.ps1`""
 $sc.WorkingDirectory = $BASE
@@ -299,7 +300,7 @@ Write-Host "[OK] 桌面快捷方式已创建" -ForegroundColor Green
 
 # ---- 6. 置顶规则:安装阶段不再写 Merge.yaml/Script.js ----
 if ($PROXY_MODE -eq 'clash-verge') {
-    Write-Host "[OK] 未改动 Clash 规则;请安装后打开切换器点一次「一键修复」完成规则配置" -ForegroundColor Yellow
+    Write-Host "[OK] 未改动 Clash 规则;请安装后打开 Claude Latch 点一次「一键修复」完成规则配置" -ForegroundColor Yellow
     Write-Host "     修复会先识别 Clash 模式:全局/直连模式跳过规则,规则模式写入 profiles\Script.js" -ForegroundColor Yellow
 } else {
     Write-Host "[OK] 非 Clash Verge:请在你的代理客户端中为 Claude 域名添加置顶/直连规则" -ForegroundColor Yellow
@@ -335,7 +336,7 @@ if ($PROXY_MODE -eq 'clash-verge') {
 
 Write-Host ""
 Write-Host "==================================" -ForegroundColor Green
-Write-Host "  安装完成! 双击桌面「Claude 环境检查器」使用" -ForegroundColor Green
+Write-Host "  安装完成! 双击桌面「Claude Latch」使用" -ForegroundColor Green
 Write-Host "  首次使用: 打开后选账号A(自动收编当前登录)" -ForegroundColor Green
 Write-Host "==================================" -ForegroundColor Green
 pause

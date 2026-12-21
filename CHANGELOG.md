@@ -4,6 +4,18 @@
 每条都注明**触发条件 / 影响组件 / 根因**，方便日后判断「这条改动到底动了什么」。
 更细的工程依据（代码位置、实测命令、负例对照）在 [AGENTS.md](AGENTS.md)。
 
+## v1.8.37-dev（2026-12-22）
+
+**产品统一更名为 Claude Latch（全称 Claude Latch 账号环境守卫）**。起因：同一产品在桌面 App、窗口标题、CLI、文档、Web 页与 Windows/Linux 版本中混用 `Claude 环境检查器`、`ClaudeSwitcher`、`Claude 环境检测`、`Claude 切换器` 等名称，用户拍板统一为 Claude Latch。
+
+### 变更
+
+- **桌面 App**：打包产物改为 `Claude Latch.app`，`CFBundleName` / `CFBundleDisplayName` 为 `Claude Latch`，窗口标题与菜单栏展示全称「Claude Latch 账号环境守卫」；工具栏采用主标题 + 副标题两行排布。
+- **文档与 Web**：README / README.en / docs 文档地图 / 排障手册 / Web 版检测页 / Release 标题同步改为 Claude Latch；CLI 与平台脚本中的安装、卸载、诊断提示同步更新。
+- **Windows / Linux**：桌面快捷方式改为 `Claude Latch.lnk`，界面与安装器标题同步；Windows 安装器会清理旧快捷方式。
+- **升级兼容**：仓库名、`claude-switch.sh`、`~/.claude-switcher/`、bundle id `local.claude-switcher`、可执行文件名 `ClaudeSwitcher`、launchd 标签与发布资产名保持原样；`app_find_bundle` 优先新名并兼容旧 `Claude 环境检查器.app` / `ClaudeSwitcher.app`；旧版经 `update-app` 成功后自动迁移为 `Claude Latch.app` 并清理旧 bundle，自检失败则回滚到原路径。
+- **门禁**：发布门禁新增 App 展示名校验；新增品牌一致性与旧 bundle 迁移/回滚回归测试。
+
 ## v1.8.36-dev（2026-12-21）
 
 **文档体系系统优化，并把「发版必须同步说明文档」变成自动门禁**。起因：用户反馈每次更新版本都要更新说明文档，且现有 README 把快速上手、算法细节与发布流程混在一起，部分描述已落后于当前实现（如 IP 纯净度失败处理、平台能力矩阵）。本版本不改核心判定与界面行为。

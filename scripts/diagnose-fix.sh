@@ -18,7 +18,7 @@ LOG="$HOME/Library/Logs/claude-switcher/client.log"
 OUT="$HOME/Desktop/claude-fix-diagnosis.txt"
 
 main() {
-    echo "===== Claude Switcher · 修复诊断 ====="
+    echo "===== Claude Latch 账号环境守卫 · 修复诊断 ====="
     echo "时间: $(date '+%Y-%m-%d %H:%M:%S %z')"
     echo "用户: $(id -un)  macOS: $(sw_vers -productVersion 2>/dev/null || echo 未知)"
     echo

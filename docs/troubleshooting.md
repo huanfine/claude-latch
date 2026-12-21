@@ -62,14 +62,14 @@ bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/mai
 
 **怎么办**：
 
-- 从「应用程序」双击「Claude 环境检查器」→ 直接打开主窗口，不会另起进程。
+- 从「应用程序」双击「Claude Latch」→ 直接打开主窗口，不会另起进程。
 - 想在程序坞也留入口：菜单里勾「在程序坞显示图标」，或
 
 ```bash
 defaults write local.claude-switcher showInDock -bool true
 ```
 
-「应用程序」里的图标显示成空白，通常是 Finder 图标缓存没跟上：移除旧 App，重新从 DMG 拖入，`touch "/Applications/Claude 环境检查器.app"` 后重新打开。图标文件本身没坏——`AppIcon.icns` 有 10 个尺寸、约 677 KB，自检的 `icns_bytes` 会打出来。
+「应用程序」里的图标显示成空白，通常是 Finder 图标缓存没跟上：移除旧 App，重新从 DMG 拖入，`touch "/Applications/Claude Latch.app"` 后重新打开。图标文件本身没坏——`AppIcon.icns` 有 10 个尺寸、约 677 KB，自检的 `icns_bytes` 会打出来。
 
 ---
 
@@ -172,7 +172,7 @@ App 换装在磁盘余量低于 500 MB，或检查、修复、切换正在进行
 **没有「对照」按钮**：先核对 App 与核心版本。入口由 App 提供，站点列表来自核心的 `purity-sites` 命令；旧核心 / 旧 App 组合会显示「核心脚本过旧，更新后可用网站对照」，不会伪造默认列表。
 
 ```bash
-plutil -extract CFBundleShortVersionString raw "/Applications/Claude 环境检查器.app/Contents/Info.plist"
+plutil -extract CFBundleShortVersionString raw "/Applications/Claude Latch.app/Contents/Info.plist"
 ~/.local/bin/claude-switch.sh purity-sites --json
 ```
 

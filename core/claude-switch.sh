@@ -1,5 +1,5 @@
 #!/bin/bash
-# Claude 账号切换器 - 核心脚本 (通用版)
+# Claude Latch 账号环境守卫 - 核心脚本 (通用版)
 # 用法: claude-switch.sh check | status | switch A–H | checkdetail | fix | set-region | update [--check|--auto] | diagnose-proxy
 set -u
 export LC_ALL=en_US.UTF-8
@@ -7327,7 +7327,7 @@ announcements_check() {
 # 与核心脚本更新(self_update,main 快照通道)是两个独立步骤,各自校验各自回滚,
 # App 下载失败不影响核心照常更新。信任根 = GitHub releases 本身,
 # 传输校验 = SHA256SUMS-release.txt(与安装包同一份清单)。
-APP_BUNDLE_NAME="Claude 环境检查器.app"
+APP_BUNDLE_NAME="Claude Latch.app"
 APP_UPDATE_REPO="${CLAUDE_SWITCHER_UPDATE_REPO:-huanfine/claude-switcher}"
 APP_UPDATE_MIN_DISK_MB=500    # 发版包 + 解压 + 旧版备份的余量
 APP_UPDATE_FAIL_LIMIT=2       # 连续失败到该次数即熔断,防止发版事故反复重试
@@ -7338,13 +7338,23 @@ APP_UPDATE_DISABLED="$BASE/app-update-disabled"
 APP_UPDATE_AUTO_RELAUNCH_KEY="ClaudeSwitcherAutoRelaunch"
 
 app_find_bundle() {
-    # 按序探测已装 App;输出路径,找不到返回非 0(明确报错,不猜)
-    local d
+    # 按序探测已装 App;输出路径,找不到返回非 0(明确报错,不猜)。
+    # 优先新名字 Claude Latch.app,再兼容旧版 Claude 环境检查器.app / ClaudeSwitcher.app,
+    # 三个目录都先找新名字,避免旧目录里的老 bundle 抢在新版之前命中。
+    local d legacy
     for d in "/Applications" "$HOME/Applications" "$HOME/Desktop"; do
         if [ -d "$d/$APP_BUNDLE_NAME" ]; then
             printf '%s\n' "$d/$APP_BUNDLE_NAME"
             return 0
         fi
+    done
+    for legacy in "Claude 环境检查器.app" "ClaudeSwitcher.app"; do
+        for d in "/Applications" "$HOME/Applications" "$HOME/Desktop"; do
+            if [ -d "$d/$legacy" ]; then
+                printf '%s\n' "$d/$legacy"
+                return 0
+            fi
+        done
     done
     return 1
 }
@@ -7495,7 +7505,7 @@ app_self_update() {
 
     local bundle
     if ! bundle=$(app_find_bundle); then
-        echo "SKIP:未找到已安装的 App(${APP_BUNDLE_NAME},/Applications ~/Applications ~/Desktop 均无)"
+        echo "SKIP:未找到已安装的 App(${APP_BUNDLE_NAME} 或旧版 Claude 环境检查器.app,/Applications ~/Applications ~/Desktop 均无)"
         return 0
     fi
 
@@ -7585,19 +7595,40 @@ app_self_update() {
         old_auto=1
     fi
 
-    # 原子换装:同卷 rename × 2,任何时刻都存在完整可启动的 bundle
-    local oldb="$bundle.old-$$"
-    if ! mv "$bundle" "$oldb" 2>/dev/null; then
-        echo "FAIL:旧 bundle 改名失败(权限?),放弃本轮"
-        rm -rf "$tmpd"
-        return 1
+    # 原子换装 + 旧名迁移:旧版装在 Claude 环境检查器.app / ClaudeSwitcher.app 时,
+    # 新包落到同目录的 Claude Latch.app,成功后清理旧 bundle,避免桌面上出现两个图标。
+    local target_bundle="$bundle"
+    case "${bundle##*/}" in
+        "$APP_BUNDLE_NAME") ;;
+        *) target_bundle="$(dirname "$bundle")/$APP_BUNDLE_NAME" ;;
+    esac
+    local old_bundle="$bundle"
+    local oldb="${target_bundle}.old-$$" legacyb="" moved_target=0
+    if [ -d "$target_bundle" ]; then
+        if ! mv "$target_bundle" "$oldb" 2>/dev/null; then
+            echo "FAIL:旧 bundle 改名失败(权限?),放弃本轮"
+            rm -rf "$tmpd"
+            return 1
+        fi
+        moved_target=1
     fi
-    if ! mv "$tmpd/unzipped/$APP_BUNDLE_NAME" "$bundle" 2>/dev/null; then
-        mv "$oldb" "$bundle"
+    if [ "$bundle" != "$target_bundle" ] && [ -d "$bundle" ]; then
+        legacyb="${bundle}.old-$$"
+        if ! mv "$bundle" "$legacyb" 2>/dev/null; then
+            [ "$moved_target" -eq 1 ] && mv "$oldb" "$target_bundle"
+            echo "FAIL:旧版 bundle 改名失败(权限?),放弃本轮"
+            rm -rf "$tmpd"
+            return 1
+        fi
+    fi
+    if ! mv "$tmpd/unzipped/$APP_BUNDLE_NAME" "$target_bundle" 2>/dev/null; then
+        [ -n "$legacyb" ] && mv "$legacyb" "$bundle"
+        [ "$moved_target" -eq 1 ] && mv "$oldb" "$target_bundle"
         echo "FAIL:新 bundle 就位失败,已回滚"
         rm -rf "$tmpd"
         return 1
     fi
+    bundle="$target_bundle"
 
     # 最小自检:二进制可执行 + 签名有效 + Info.plist 版本 = 目标
     local newver ok=1
@@ -7607,7 +7638,8 @@ app_self_update() {
     [ "$ok" -eq 1 ] && [ "$newver" != "$remote_ver" ] && { ok=0; echo "WARN:自检失败:版本号 $newver ≠ 目标 $remote_ver"; }
     if [ "$ok" -ne 1 ]; then
         rm -rf "$bundle"
-        mv "$oldb" "$bundle"
+        [ -n "$legacyb" ] && mv "$legacyb" "$old_bundle"
+        [ "$moved_target" -eq 1 ] && mv "$oldb" "$target_bundle"
         local fails
         fails=$(( $(cat "$APP_UPDATE_FAILS" 2>/dev/null || echo 0) + 1 ))
         printf '%s\n' "$fails" > "$APP_UPDATE_FAILS"
@@ -7624,6 +7656,7 @@ app_self_update() {
 
     # 成功:清失败计数、解除熔断(手动成功=通道恢复)、写 version.txt
     rm -rf "$oldb" "$tmpd" "$APP_UPDATE_FAILS"
+    [ -n "$legacyb" ] && rm -rf "$legacyb"
     rm -f "$APP_UPDATE_DISABLED"
     printf '%s\n' "$remote_ver" > "$BASE/version.txt"
     chmod 600 "$BASE/version.txt" 2>/dev/null

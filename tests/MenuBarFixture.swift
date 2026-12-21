@@ -20,7 +20,7 @@ final class FixtureDelegate: AppDelegate {
     override func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.appearance = NSAppearance(named: CommandLine.arguments.contains("--dark") ? .darkAqua : .aqua)
         super.applicationDidFinishLaunching(notification)
-        mainWindow?.title = "Claude 切换器 · 隔离演示"
+        mainWindow?.title = "Claude Latch 账号环境守卫 · 隔离演示"
         print("DEMO activation policy: \(NSApplication.shared.activationPolicy().rawValue)")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
             let buttons = NSApplication.shared.windows.flatMap { window in

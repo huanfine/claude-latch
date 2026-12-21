@@ -1,5 +1,5 @@
 #!/bin/bash
-# Claude 账号切换器 - Linux 核心脚本
+# Claude Latch 账号环境守卫 - Linux 核心脚本
 # 用法: claude-switch.sh checkdetail [--json]|report [报告]|status|fix|switch A|B|menu  (隐藏: write-merge-rules 供安装器调用)
 set -u
 export LC_ALL=en_US.UTF-8
@@ -689,7 +689,7 @@ menu() {
     while true; do
         clear
         echo "=============================="
-        echo "  Claude 账号切换器 (Linux)"
+        echo "  Claude Latch 账号环境守卫 (Linux)"
         echo "=============================="
         echo ""
         echo "  1) 安全检查 (checkdetail)"

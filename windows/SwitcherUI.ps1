@@ -1,4 +1,4 @@
-﻿# Claude 账号切换器 - Windows 界面 (WPF, Beta)
+﻿# Claude Latch 账号环境守卫 - Windows 界面 (WPF, Beta)
 Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
 Add-Type -AssemblyName WindowsBase
@@ -9,7 +9,7 @@ $CORE = "$BASE\claude-switch.ps1"
 $xaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Claude 账号切换器" Width="540" Height="860" MinWidth="480" MinHeight="640" ResizeMode="CanResize"
+        Title="Claude Latch 账号环境守卫" Width="540" Height="860" MinWidth="480" MinHeight="640" ResizeMode="CanResize"
         WindowStartupLocation="CenterScreen" Background="#FF12141D" Foreground="White" FontFamily="Segoe UI">
     <Window.Resources>
         <Style TargetType="Button">
@@ -39,11 +39,11 @@ $xaml = @"
         <Grid Grid.Row="0" Margin="0,0,0,18">
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Border Width="44" Height="44" CornerRadius="12" Background="#FF6366F1" VerticalAlignment="Center">
-                <TextBlock Text="CS" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="16" FontWeight="Bold" Foreground="White"/>
+                <TextBlock Text="CL" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="16" FontWeight="Bold" Foreground="White"/>
             </Border>
             <StackPanel Grid.Column="1" Margin="12,0" VerticalAlignment="Center">
-                <TextBlock Text="Claude 账号切换器" FontSize="19" FontWeight="Bold"/>
-                <TextBlock Text="安全检查 · 切换 · 启动" FontSize="11" Foreground="#B3FFFFFF" Margin="0,3,0,0"/>
+                <TextBlock Text="Claude Latch" FontSize="19" FontWeight="Bold"/>
+                <TextBlock Text="账号环境守卫 · 安全检查 · 切换 · 启动" FontSize="11" Foreground="#B3FFFFFF" Margin="0,3,0,0"/>
             </StackPanel>
             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button x:Name="BtnTools" Content="工具" Padding="12,7" Margin="0,0,8,0" ToolTip="指纹体检、CLI 体检、安全链接与快照迁移"/>

@@ -31,6 +31,8 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn("ClaudeSwitcher-1.8.35-dev-macos-universal-full.dmg", proc.stdout)
         self.assertIn("SHA256SUMS-release.txt", proc.stdout)
         self.assertIn("docs/troubleshooting.md", proc.stdout)
+        self.assertIn("Claude Latch 账号环境守卫", proc.stdout)
+        self.assertIn("Claude Latch.app", proc.stdout)
         self.assertNotIn("## v1.8.34-dev", proc.stdout)
 
     def test_next_version_docs_entry_is_releasable(self):

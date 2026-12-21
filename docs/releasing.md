@@ -6,14 +6,14 @@
 
 ## 版本号与发布说明
 
-- 版本号沿用 `v<major>.<minor>.<patch>-dev`（稳定版可去掉 `-dev`），tag 与 `CFBundleShortVersionString`、Release 标题一致。
+- 版本号沿用 `v<major>.<minor>.<patch>-dev`（稳定版可去掉 `-dev`），tag 与 `CFBundleShortVersionString` 一致；Release 标题使用「Claude Latch 账号环境守卫 `<版本>`」。
 - **每个版本必须先在 `CHANGELOG.md` 顶部写 `## v<版本号>（日期）` 段落**，按「触发条件 / 影响组件 / 根因」讲清变化。Release 说明由 `scripts/release-notes.py` 从该段落自动提取并附加安装与校验信息，不再只给一条自动生成的 compare 链接。
 - 缺少对应版本段落时，`scripts/release-notes.py` 直接失败；发布门禁与 Release 工作流都会拦住，避免「发了新版但更新说明是空的」。
 
 本地预览 Release 说明：
 
 ```bash
-python3 scripts/release-notes.py 1.8.36-dev
+python3 scripts/release-notes.py 1.8.37-dev
 ```
 
 ## 发布前同步文档
@@ -29,6 +29,7 @@ python3 scripts/release-notes.py 1.8.36-dev
 | 架构、报告契约、维护红线 | `ARCHITECTURE.md`、`AGENTS.md` |
 | Web 版检测页变化 | `docs/WEB-README.md`、`docs/index.html` 的说明文案 |
 | 平台差异变化 | `README.md` 平台能力矩阵、对应平台 `README.md` |
+| 产品名称 / 品牌展示变化 | `README.md`、`README.en.md`、`docs/README.md`、`docs/index.html`、平台 `README.md`、打包/安装/发布脚本与 Release 标题 |
 | `core/`、`daemons/`、`installer/` 任何文件变化 | 运行 `bash scripts/gen-sums.sh` 更新 `SHA256SUMS` |
 
 文档维护原则：README 保持「是什么、怎么装、怎么用、去哪查」；长算法与维护细节放 `docs/`，由 [文档地图](README.md) 统一挂入口。不要写死会变化的哈希或版本号。
@@ -47,7 +48,7 @@ swiftc -O -parse-as-library -warnings-as-errors \
   -framework SwiftUI -framework AppKit -framework WebKit
 
 # 3. 打包并跑发布门禁（会检查 CHANGELOG、文档清单、包内核心 = HEAD）
-VERSION=1.8.36-dev
+VERSION=1.8.37-dev
 bash scripts/package-macos.sh "$VERSION"
 bash scripts/release-check.sh "$VERSION"
 ```

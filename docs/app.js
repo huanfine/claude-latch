@@ -885,7 +885,7 @@
       context.textBaseline = "alphabetic";
       context.fillStyle = "#7C5CFC";
       context.font = '16px "Helvetica Neue", Arial, sans-serif';
-      context.fillText("Claude 环境检测 · 2026", 8, 24);
+      context.fillText("Claude Latch · 2026", 8, 24);
       context.fillStyle = "rgba(34, 197, 94, 0.8)";
       context.font = '12px "PingFang SC", "Microsoft YaHei", sans-serif';
       context.fillText("Canvas fingerprint / 指纹一致性", 8, 44);

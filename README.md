@@ -1,8 +1,8 @@
 <div align="center">
 
-# Claude 环境检查器
+# Claude Latch
 
-**Fail-Closed 账号环境管理器 —— 把真实 IP 泄漏拦截在启动之前**
+**账号环境守卫 —— Fail-Closed 账号环境管理器，把真实 IP 泄漏拦截在启动之前**
 
 [English](README.en.md) · [文档地图](docs/README.md) · [排障手册](docs/troubleshooting.md) · [Release](https://github.com/huanfine/claude-switcher/releases)
 
@@ -11,7 +11,7 @@
 [![Windows](https://img.shields.io/badge/Windows-Beta-lightgrey.svg)](windows/)
 [![Linux](https://img.shields.io/badge/Linux-Beta-lightgrey.svg)](linux/)
 
-<img src="assets/icon-256.png" width="128" alt="Claude 环境检查器">
+<img src="assets/icon-256.png" width="128" alt="Claude Latch">
 
 </div>
 
@@ -21,14 +21,14 @@
 
 启动 Claude 之前跑完 **16 项环境审计**，硬性项不过就不拉起应用；放行之后由运行期巡检守着出口，一变就停 Claude。账号切换用整目录快照（A–H 八个独立档案），而不是反复登录登出。
 
-桌面窗口标题「Claude 环境检查器」，命令行入口 `~/.local/bin/claude-switch.sh`。界面是单文件 SwiftUI，无 Xcode 工程、无第三方依赖；图标由 `assets/icon-gen.swift` 生成。
+产品名 **Claude Latch**，全称 **Claude Latch 账号环境守卫**；桌面窗口标题即全称，命令行入口 `~/.local/bin/claude-switch.sh`。为兼容已有安装，仓库名、核心脚本、数据目录、bundle id、构建产物名继续沿用 `claude-switcher` / `ClaudeSwitcher`。界面是单文件 SwiftUI，无 Xcode 工程、无第三方依赖；图标由 `assets/icon-gen.swift` 生成。
 
 **从这里开始**：[快速开始](#快速开始) → [16 项检查](#16-项检查) → [安装](#安装) → [使用](#使用)；遇到红项直接查 [排障手册](docs/troubleshooting.md)，纯净度细节看 [IP 纯净度说明](docs/ip-purity.md)。
 
 ## 快速开始
 
 1. 从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`；
-2. 把「Claude 环境检查器.app」拖入「应用程序」，**首次打开**时按提示输入一次**管理员密码**；
+2. 把「Claude Latch.app」拖入「应用程序」，**首次打开**时按提示输入一次**管理员密码**；
 3. 等 16 项检查跑完：红项先点「一键修复」，线路相关的项（出口 IP / ASN 属性 / IP 纯净度 / 生态可达性）按提示换节点。
 
 打不开 DMG 时用同版本 `*-macos-universal-full.zip`，解压后同样拖入「应用程序」。完整包已内嵌核心脚本、STUN 探针、守护与安装器，不需要 Xcode 或命令行安装。
@@ -145,7 +145,7 @@
 
 ### 方式一：拖入应用程序（推荐）
 
-从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`，双击打开磁盘映像，把**「Claude 环境检查器.app」拖入「应用程序」**，然后**首次打开** App。
+从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`，双击打开磁盘映像，把**「Claude Latch.app」拖入「应用程序」**，然后**首次打开** App。
 
 顺序是这样的：
 
@@ -188,16 +188,18 @@
 推荐直接换用自包含 App：
 
 1. 从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`；
-2. 把新 App 拖入「应用程序」覆盖旧版，**完全退出**菜单栏旧 App 后重新打开；
+2. 把 **Claude Latch.app** 拖入「应用程序」，**完全退出**菜单栏旧 App 后重新打开；如果之前装的是 `Claude 环境检查器.app`，请删除旧 App，避免桌面残留两个入口；
 3. 核对版本与哈希：
 
 ```bash
-plutil -extract CFBundleShortVersionString raw "/Applications/Claude 环境检查器.app/Contents/Info.plist"
+plutil -extract CFBundleShortVersionString raw "/Applications/Claude Latch.app/Contents/Info.plist"
 shasum -a 256 "$HOME/.local/bin/claude-switch.sh"
 curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/SHA256SUMS | grep 'core/claude-switch.sh'
 ```
 
 **别照抄文档里写死的哈希**——核心脚本每次修复都会变。升级完成后点一次「一键修复」，让置顶规则跟新核心重新对齐。
+
+如果是在旧版 App 里点「立即更新」，核心更新完成后会把旧路径 `Claude 环境检查器.app` 自动迁移为 `Claude Latch.app`，无需手动改名。
 
 只改核心、不动界面的版本可用 `scripts/upgrade-core.sh`；同时改了 App 与核心的版本，直接拖入新版 App 更省事。
 
@@ -444,4 +446,4 @@ shasum -a 256 ~/.local/bin/claude-switch.sh   # 与仓库 SHA256SUMS 核对
 
 本项目基于 [YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher)（MIT License）二次开发，原项目的版权与许可声明保留在 [LICENSE](LICENSE)。本仓库自 2026-11 起的界面重做、检查项扩展、节点扫描及文档维护由 huanfine 维护。
 
-MIT © Claude Switcher Contributors
+MIT © Claude Latch Contributors

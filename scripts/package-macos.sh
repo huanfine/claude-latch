@@ -1,5 +1,5 @@
 #!/bin/bash
-# Claude 环境检查器 - macOS 打包脚本（本地与 CI 共用）
+# Claude Latch 账号环境守卫 - macOS 打包脚本（本地与 CI 共用）
 # 用法: bash scripts/package-macos.sh [版本号]
 # 产物: build/ClaudeSwitcher-<版本>-macos-universal-full.dmg / full.zip
 #       build/ClaudeSwitcher-<版本>-macos-universal-app-only.zip / .dmg
@@ -17,7 +17,7 @@ case "$VERSION" in
         ;;
 esac
 
-APP_NAME="Claude 环境检查器"
+APP_NAME="Claude Latch"
 BUILD="$ROOT/build"
 APP="$BUILD/$APP_NAME.app"
 # 通用二进制:同一份包必须能在 Apple Silicon 与 Intel 上启动。
@@ -80,8 +80,8 @@ cat > "$APP/Contents/Info.plist" <<EOF
 <dict>
 	<key>CFBundleExecutable</key><string>ClaudeSwitcher</string>
 	<key>CFBundleIdentifier</key><string>local.claude-switcher</string>
-	<key>CFBundleName</key><string>Claude 环境检查器</string>
-	<key>CFBundleDisplayName</key><string>Claude 环境检查器</string>
+	<key>CFBundleName</key><string>Claude Latch</string>
+	<key>CFBundleDisplayName</key><string>Claude Latch</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>$VERSION</string>
 	<key>CFBundleVersion</key><string>$VERSION</string>
@@ -125,7 +125,7 @@ NOTE="$WORK/安装说明.txt"
 cat > "$NOTE" <<'NOTE_EOF'
 这是可直接拖入「应用程序」的完整 macOS App，已内嵌核心脚本、STUN 探针和系统守护。
 
-安装：将「Claude 环境检查器.app」拖入「应用程序」，首次打开时按提示输入一次管理员密码。
+安装：将「Claude Latch.app」拖入「应用程序」，首次打开时按提示输入一次管理员密码。
 App 会校验内嵌组件，再自动安装核心与守护并继续环境检查；不需要 Xcode 或 installer-kit。
 若已安装过旧版核心，App 不会重复安装；需要重装时可先移除旧核心后重新打开。
 未签名公证，首次打开如被系统拦截，请右键点 App 并选择「打开」。
@@ -184,8 +184,8 @@ ASCII_EOF
 cat > "$KIT_ROOT/README-INSTALL.txt" <<'ASCII_EOF'
 INSTALL - read this first / 先看这里
 
-下载的是 *-full.dmg:双击打开磁盘映像,把「Claude 环境检查器.app」拖进「应用程序」。
-下载的是 *-full.zip:解压后,把「Claude 环境检查器.app」拖进「应用程序」。
+下载的是 *-full.dmg:双击打开磁盘映像,把「Claude Latch.app」拖进「应用程序」。
+下载的是 *-full.zip:解压后,把「Claude Latch.app」拖进「应用程序」。
 
 只有 installer-kit 才需要双击 INSTALL.command;完整安装包没有命令入口。
 首次被系统拦下:右键 App -> 打开 -> 再点「打开」。
@@ -236,19 +236,19 @@ python3 "$ROOT/scripts/make-zip.py" "$KIT_ROOT" "$KIT_ZIP" "$KIT_NAME"
 echo "==> 生成完整自包含 ZIP ($ARCH_LABEL, 拖放安装)"
 FULL_ROOT="$WORK/$FULL_NAME"
 mkdir -p "$FULL_ROOT"
-ditto "$APP" "$FULL_ROOT/Claude 环境检查器.app"
+ditto "$APP" "$FULL_ROOT/Claude Latch.app"
 cp "$NOTE" "$FULL_ROOT/安装说明.txt"
 python3 "$ROOT/scripts/make-zip.py" "$FULL_ROOT" "$FULL_ZIP" "$FULL_NAME"
 
 echo "==> 生成完整安装 DMG ($ARCH_LABEL, 拖入应用程序)"
 FULL_DMG_STAGE="$WORK/full-dmg"
 mkdir -p "$FULL_DMG_STAGE"
-ditto "$APP" "$FULL_DMG_STAGE/Claude 环境检查器.app"
+ditto "$APP" "$FULL_DMG_STAGE/Claude Latch.app"
 cp "$NOTE" "$FULL_DMG_STAGE/安装说明.txt"
 ln -s /Applications "$FULL_DMG_STAGE/Applications"
-[ -x "$FULL_DMG_STAGE/Claude 环境检查器.app/Contents/MacOS/ClaudeSwitcher" ] \
+[ -x "$FULL_DMG_STAGE/Claude Latch.app/Contents/MacOS/ClaudeSwitcher" ] \
     || { echo "✗ 完整 DMG 缺少可执行 App" >&2; exit 1; }
-[ -f "$FULL_DMG_STAGE/Claude 环境检查器.app/Contents/Resources/InstallerPayload/SHA256SUMS" ] \
+[ -f "$FULL_DMG_STAGE/Claude Latch.app/Contents/Resources/InstallerPayload/SHA256SUMS" ] \
     || { echo "✗ 完整 DMG 的 App 缺少内嵌安装组件" >&2; exit 1; }
 hdiutil create -quiet -volname "$APP_NAME" \
     -srcfolder "$FULL_DMG_STAGE" -ov -format UDZO "$FULL_DMG" >/dev/null

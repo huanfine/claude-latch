@@ -3182,7 +3182,7 @@ final class VM: ObservableObject {
             ? "本机交接文档：\(agents)"
             : "本机交接文档：\(agents)（~/.claude-switcher 不存在或其中没有 AGENTS.md，请从仓库根目录读取 AGENTS.md）"
         return """
-        这是「Claude 环境检查器」的 AI 交接提示词。请先完整阅读交接文档，再开始安装、配置或排障。
+        这是「Claude Latch 账号环境守卫」的 AI 交接提示词。请先完整阅读交接文档，再开始安装、配置或排障。
 
         仓库地址：https://github.com/huanfine/claude-switcher
         \(agentsLine)
@@ -4189,11 +4189,17 @@ struct ContentView: View {
             GuardMark(box: 20)
                 .frame(width: 20, height: 20)
 
-            Text("Claude 环境检查器")
-                .font(Type.titleFont)
-                .foregroundColor(ClaudeTheme.ink)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Claude Latch")
+                    .font(Type.titleFont)
+                    .foregroundColor(ClaudeTheme.ink)
+                    .lineLimit(1)
+                Text("账号环境守卫")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(ClaudeTheme.muted)
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
 
             Spacer(minLength: 8)
 
@@ -8129,7 +8135,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 styleMask: style,
                 backing: .buffered, defer: false
             )
-            window.title = "Claude 环境检查器"
+            window.title = "Claude Latch 账号环境守卫"
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             window.isMovableByWindowBackground = true
@@ -8300,7 +8306,7 @@ struct MenuBarContent: View {
     let showWindow: () -> Void
 
     var body: some View {
-        Text("Claude 环境检查器")
+        Text("Claude Latch 账号环境守卫")
         Text("当前槽位：\(vm.current)")
         if vm.intercepted {
             // 拦截后「最近检查：通过」是事实,但完全不是用户现在该看的东西。
@@ -8341,7 +8347,7 @@ struct MenuBarContent: View {
         Button("导出诊断日志") { vm.exportDiagnostics() }
             .disabled(vm.settingsBusy)
         Divider()
-        Button("退出 Claude 环境检查器") { NSApplication.shared.terminate(nil) }
+        Button("退出 Claude Latch") { NSApplication.shared.terminate(nil) }
             .keyboardShortcut("q")
             .disabled(!vm.canQuit)
             .onAppear { vm.refreshAccountStatus() }
@@ -8443,12 +8449,12 @@ struct SwitcherMenu: Scene {
             MenuBarContent(vm: vm, showWindow: controller.showMainWindow)
         } label: {
             Image(nsImage: vm.intercepted ? Self.blockedImage : Self.normalImage)
-                .accessibilityLabel(vm.intercepted ? "Claude 环境检查器：已拦截" : "Claude 环境检查器")
+                .accessibilityLabel(vm.intercepted ? "Claude Latch：已拦截" : "Claude Latch")
         }
         .menuBarExtraStyle(.menu)
         .commands {
             CommandGroup(replacing: .appTermination) {
-                Button("退出 Claude 环境检查器") { NSApplication.shared.terminate(nil) }
+                Button("退出 Claude Latch") { NSApplication.shared.terminate(nil) }
                     .keyboardShortcut("q")
                     .disabled(!vm.canQuit)
             }

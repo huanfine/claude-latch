@@ -44,7 +44,7 @@ ARCH_LABEL="$(cat build/ARCH_LABEL 2>/dev/null || uname -m)"
 FULL="build/ClaudeSwitcher-$VERSION-macos-$ARCH_LABEL-full.zip"
 FULL_DMG="build/ClaudeSwitcher-$VERSION-macos-$ARCH_LABEL-full.dmg"
 KIT="build/ClaudeSwitcher-$VERSION-installer-kit.zip"
-APP_BUNDLE="build/Claude 环境检查器.app"
+APP_BUNDLE="build/Claude Latch.app"
 
 echo "==> 发布门禁 v$VERSION ($ARCH_LABEL)"
 echo ""
@@ -147,6 +147,12 @@ if [ "$(plutil -extract CFBundleIconFile raw "$PLIST" 2>/dev/null)" = "AppIcon" 
 else
     bad "CFBundleIconFile 不是 AppIcon"
 fi
+if [ "$(plutil -extract CFBundleName raw "$PLIST" 2>/dev/null)" = "Claude Latch" ] && \
+   [ "$(plutil -extract CFBundleDisplayName raw "$PLIST" 2>/dev/null)" = "Claude Latch" ]; then
+    ok "App 展示名 = Claude Latch"
+else
+    bad "App 展示名不是 Claude Latch"
+fi
 if [ "$(plutil -extract ClaudeSwitcherAutoRelaunch raw "$PLIST" 2>/dev/null)" = "true" ]; then
     ok "ClaudeSwitcherAutoRelaunch = true"
 else
@@ -212,7 +218,7 @@ for pair in "full:$FULL" "kit:$KIT"; do
     if unzip -q "$zip" -d "$TMP/$label" 2>/dev/null; then
         TOP=$(find "$TMP/$label" -mindepth 1 -maxdepth 1 -type d | head -1)
         if [ "$label" = "full" ]; then
-            CHECK_DIR="$TOP/Claude 环境检查器.app/Contents/Resources/InstallerPayload"
+            CHECK_DIR="$TOP/Claude Latch.app/Contents/Resources/InstallerPayload"
         else
             CHECK_DIR="$TOP"
         fi
@@ -236,12 +242,12 @@ echo ""
 echo "[7] 完整安装 DMG"
 DMG_MOUNT=$(mktemp -d "${TMPDIR:-/tmp}/claude-release-dmg.XXXXXX")
 if hdiutil attach -quiet -nobrowse -readonly -mountpoint "$DMG_MOUNT" "$FULL_DMG" >/dev/null 2>&1; then
-    DMG_APP="$DMG_MOUNT/Claude 环境检查器.app"
+    DMG_APP="$DMG_MOUNT/Claude Latch.app"
     DMG_PAYLOAD="$DMG_APP/Contents/Resources/InstallerPayload"
     if [ -x "$DMG_APP/Contents/MacOS/ClaudeSwitcher" ]; then
         ok "DMG 根目录可见 App 可执行"
     else
-        bad "DMG 根目录缺少可执行的 Claude 环境检查器.app"
+        bad "DMG 根目录缺少可执行的 Claude Latch.app"
     fi
     DMG_APPS_TARGET=$(readlink "$DMG_MOUNT/Applications" 2>/dev/null || true)
     if [ "$DMG_APPS_TARGET" = "/Applications" ]; then

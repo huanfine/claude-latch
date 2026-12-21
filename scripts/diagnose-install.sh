@@ -5,7 +5,14 @@
 set -u
 
 CORE="$HOME/.local/bin/claude-switch.sh"
-APP="$HOME/Desktop/Claude 环境检查器.app"
+APP=""
+for _candidate in \
+    "/Applications/Claude Latch.app" "$HOME/Applications/Claude Latch.app" "$HOME/Desktop/Claude Latch.app" \
+    "/Applications/Claude 环境检查器.app" "$HOME/Applications/Claude 环境检查器.app" "$HOME/Desktop/Claude 环境检查器.app" \
+    "/Applications/ClaudeSwitcher.app" "$HOME/Applications/ClaudeSwitcher.app" "$HOME/Desktop/ClaudeSwitcher.app"; do
+    if [ -d "$_candidate" ]; then APP="$_candidate"; break; fi
+done
+[ -n "$APP" ] || APP="$HOME/Desktop/Claude Latch.app"
 CLASH_DIR=""
 REPO_SLUG="${CLAUDE_SWITCHER_REPO:-huanfine/claude-switcher}"
 SUMS_URL="https://raw.githubusercontent.com/$REPO_SLUG/main/SHA256SUMS"

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Claude 切换器 Linux 版 - 安装器
+# Claude Latch 账号环境守卫 - Linux 安装器
 # 用法: bash install.sh  (部分步骤需要 sudo; FORCE=1 可跳过出口国家校验)
 set -u
 BASE="$HOME/.claude-switcher"
@@ -7,7 +7,7 @@ CLASH_DIR="$HOME/.config/io.github.clash-verge-rev.clash-verge-rev"
 [ -d "$HOME/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev" ] && CLASH_DIR="$HOME/Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
 
 echo "=================================="
-echo "  Claude 账号切换器 · Linux 安装"
+echo "  Claude Latch 账号环境守卫 · Linux 安装"
 echo "=================================="
 echo ""
 
