@@ -4,7 +4,7 @@
 
 [English](README.en.md) · [文档地图](docs/README.md) · [排障手册](docs/troubleshooting.md) · [Release](https://github.com/huanfine/claude-latch/releases)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-macOS%2013%2B-blue.svg)]()
 [![Windows](https://img.shields.io/badge/Windows-Beta-lightgrey.svg)](windows/)
 [![Linux](https://img.shields.io/badge/Linux-Beta-lightgrey.svg)](linux/)
@@ -442,6 +442,6 @@ shasum -a 256 ~/.local/bin/claude-switch.sh   # 与仓库 SHA256SUMS 核对
 
 ## 来源与许可
 
-本项目基于 [YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher)（MIT License）二次开发，原项目的版权与许可声明保留在 [LICENSE](LICENSE)。本仓库自 2026-11 起的界面重做、检查项扩展、节点扫描及文档维护由 huanfine 维护。
+本项目基于 [YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher) 二次开发。上游自 2026-11-02 起采用 AGPL-3.0-only，此前发布的 MIT 版本仍按 MIT 授权，已授予的权利不受影响；许可证全文见 [LICENSE](LICENSE)。本仓库自 2026-11 起的界面重做、检查项扩展、节点扫描及文档维护由 huanfine 维护。
 
-MIT © Claude Latch Contributors
+AGPL-3.0-only © 2026 Claude Latch Contributors

@@ -4,7 +4,7 @@
 
 [中文](README.md) · [Documentation map (中文)](docs/README.md) · [Troubleshooting (中文)](docs/troubleshooting.md) · [Releases](https://github.com/huanfine/claude-latch/releases)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-macOS%2013%2B-blue.svg)]()
 [![Windows](https://img.shields.io/badge/Windows-Beta-lightgrey.svg)](windows/)
 [![Linux](https://img.shields.io/badge/Linux-Beta-lightgrey.svg)](linux/)
@@ -438,6 +438,6 @@ See the **[troubleshooting guide (中文)](docs/troubleshooting.md)** for full s
 
 ## Origin and license
 
-Based on [YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher) (MIT License); original copyright and license remain in [LICENSE](LICENSE). UI rework, expanded checks, node scanning, and documentation maintenance since November 2026 are maintained by huanfine.
+Based on [YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher). Upstream has used AGPL-3.0-only since 2026-11-02; previously released MIT versions remain MIT-licensed and rights already granted are unaffected. The full license text is in [LICENSE](LICENSE). UI rework, expanded checks, node scanning, and documentation maintenance since November 2026 are maintained by huanfine.
 
-MIT © Claude Latch Contributors
+AGPL-3.0-only © 2026 Claude Latch Contributors

@@ -79,6 +79,16 @@ class BrandNamingTests(unittest.TestCase):
         self.assertIn('Text="Claude Latch"', win_ui)
         self.assertIn("Claude Latch 账号环境守卫", read("linux/claude-switch.sh"))
 
+    def test_license_uses_agpl(self):
+        license_text = read("LICENSE")
+        self.assertIn("GNU AFFERO GENERAL PUBLIC LICENSE", license_text)
+        self.assertIn("Version 3", license_text)
+        for rel in ("README.md", "README.en.md"):
+            text = read(rel)
+            self.assertIn("License: AGPL-3.0-only", text)
+            self.assertIn("AGPL-3.0-only © 2026 Claude Latch Contributors", text)
+        self.assertIn("AGPL-3.0-only", read("docs/index.html"))
+
     def test_technical_identifiers_stay_compatible(self):
         core = read("core/claude-switch.sh")
         self.assertIn('APP_BUNDLE_NAME="Claude Latch.app"', core)

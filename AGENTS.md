@@ -2,7 +2,7 @@
 
 > 这份文件写给 AI Agent。用户把本项目交给你时，请按本文档执行安装与配置。
 > 用户也可以直接把本文件内容粘贴给任意本地模型（Kimi Code / Cursor / Claude Code 等）作为指令。
-> 本项目基于 [YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher)（MIT）二次开发，本文件为当前仓库维护者续写的操作手册。
+> 本项目基于 [YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher) 二次开发。上游自 2026-11-02 起采用 AGPL-3.0-only（此前 MIT 版本仍按 MIT 授权），本仓库采用 AGPL-3.0-only；本文件为当前仓库维护者续写的操作手册。
 
 ---
 
