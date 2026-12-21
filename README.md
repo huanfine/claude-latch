@@ -2,8 +2,6 @@
 
 # Claude Latch 账号环境守卫
 
-Fail-Closed 账号环境管理器，把真实 IP 泄漏拦截在启动之前。
-
 [English](README.en.md) · [文档地图](docs/README.md) · [排障手册](docs/troubleshooting.md) · [Release](https://github.com/huanfine/claude-latch/releases)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)

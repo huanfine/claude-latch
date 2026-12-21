@@ -2,8 +2,6 @@
 
 # Claude Latch — Account Environment Guard
 
-A fail-closed account environment manager that stops real-IP leaks before Claude ever launches.
-
 [中文](README.md) · [Documentation map (中文)](docs/README.md) · [Troubleshooting (中文)](docs/troubleshooting.md) · [Releases](https://github.com/huanfine/claude-latch/releases)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)

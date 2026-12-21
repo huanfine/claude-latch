@@ -50,6 +50,8 @@ class BrandNamingTests(unittest.TestCase):
         en = read("README.en.md")
         self.assertIn("# Claude Latch 账号环境守卫\n", zh)
         self.assertIn("# Claude Latch — Account Environment Guard\n", en)
+        self.assertNotIn("**账号环境守卫", zh)
+        self.assertNotIn("**Account Environment Guard", en)
         for rel in ("README.md", "README.en.md"):
             text = read(rel)
             self.assertIn("Claude Latch.app", text)
