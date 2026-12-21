@@ -4,7 +4,7 @@
 
 **Fail-Closed 账号环境管理器 —— 把真实 IP 泄漏拦截在启动之前**
 
-[English](README.en.md) · [GitHub](https://github.com/huanfine/claude-switcher) · [排障手册](docs/troubleshooting.md)
+[English](README.en.md) · [文档地图](docs/README.md) · [排障手册](docs/troubleshooting.md) · [Release](https://github.com/huanfine/claude-switcher/releases)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-macOS%2013%2B-blue.svg)]()
@@ -23,6 +23,16 @@
 
 桌面窗口标题「Claude 环境检查器」，命令行入口 `~/.local/bin/claude-switch.sh`。界面是单文件 SwiftUI，无 Xcode 工程、无第三方依赖；图标由 `assets/icon-gen.swift` 生成。
 
+**从这里开始**：[快速开始](#快速开始) → [16 项检查](#16-项检查) → [安装](#安装) → [使用](#使用)；遇到红项直接查 [排障手册](docs/troubleshooting.md)，纯净度细节看 [IP 纯净度说明](docs/ip-purity.md)。
+
+## 快速开始
+
+1. 从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`；
+2. 把「Claude 环境检查器.app」拖入「应用程序」，**首次打开**时按提示输入一次**管理员密码**；
+3. 等 16 项检查跑完：红项先点「一键修复」，线路相关的项（出口 IP / ASN 属性 / IP 纯净度 / 生态可达性）按提示换节点。
+
+打不开 DMG 时用同版本 `*-macos-universal-full.zip`，解压后同样拖入「应用程序」。完整包已内嵌核心脚本、STUN 探针、守护与安装器，不需要 Xcode 或命令行安装。
+
 ![Screenshot](docs/screenshot.png)
 
 浅色 / 深色两态另见 [docs/images/](docs/images/)。
@@ -31,14 +41,14 @@
 
 | | 说明 |
 |---|---|
-| **拦** | 代理没起、TUN 没接管、出口国家不对、出口漂移、时区/语言与 IP 冲突、IPv6 旁路、DNS 与 WebRTC 泄漏、保镖离线、置顶规则没加载、生态不可达 |
-| **放行后继续拦** | 每 10s 比对出口、每 60s 跑整轮审计；异常连续两次才停 Claude |
+| **拦** | 代理没起、TUN 没接管、出口国家不对、出口漂移、时区/语言与 IP 冲突、IPv6 旁路、DNS 与 WebRTC 泄漏、保镖离线、置顶规则没加载、生态不可达，以及 IP 纯净度中的代理/VPN/Tor 硬门槛 |
+| **放行后继续拦** | 每 10s 比对出口、每 60s 跑整轮审计；保护层实测异常即停 Claude |
 | **不拦** | 你的线路质量、账号历史行为、Anthropic 服务端判定。检查只改本机配置，不改变服务端记录 |
 | **不保证** | 「16 项全绿」只证明流量此刻走了代理，**证明不了代理挂掉时不会直连** —— 后者只有 `drill` 演练能验，结论记在报告的 `fail_closed` 字段 |
 
-### 16 项检查
+## 16 项检查
 
-带 `*` 的 8 项可在设置里关闭（见[降级防护](#降级防护不推荐)），其余 8 项不可关闭。
+带 `*` 的 8 项允许在设置里关闭（见[降级防护](#降级防护不推荐)），其余 8 项不可关闭。默认全部开启并参与启动门禁；关闭或降级后不算通过。
 
 | # | 检查项 | 判据 | 失败时怎么办 |
 |---|---|---|---|
@@ -54,8 +64,8 @@
 | 10 | 保镖守护进程 | root LaunchDaemon 在线 | `fix`；仍红则重跑安装器 |
 | 11 | 置顶路由规则 | 运行内核 `/rules` 里首条是本项目规则 | `fix`（必要时重启一次客户端） |
 | 12 | 客户端语言 `*` | 客户端界面语言与目标地区一致 | 改客户端语言 |
-| 13 | ASN 属性 `*` | 网络类型为住宅或可接受类型 | 换线路 |
-| 14 | IP 纯净度 `*` | 六源 + PTR 的可解释评分与判定 | 软信号，不拦启动；判「机房」才建议换 |
+| 13 | ASN 属性 `*` | 网络类型为住宅或可接受类型（运营商未归类只提示） | 换线路 |
+| 14 | IP 纯净度 `*` | 六源交叉 + PTR，分数与判定分开 | 代理/VPN/Tor 与机房转租段会拦启动；其余提示。详见 [IP 纯净度说明](docs/ip-purity.md) |
 | 15 | 生态可达性 `*` | claude.ai / api.anthropic.com 连通 | 修网络，或换节点 |
 | 16 | DNS 泄露 `*` | 上游架构无泄露 + 内核加密解析可达 | `fix`（可自动改写 Merge.yaml 的 DNS 托管块） |
 
@@ -98,55 +108,29 @@
 
 > Kill-Switch 是**进程级急停**而非防火墙级 fail-closed，隧道断开到进程被杀存在已知时间窗口。完整安全边界见 [SECURITY.md](SECURITY.md)。
 
+## 重点能力
+
+- **一槽一套环境**：切 A–H 时连同 Claude Code 的 `~/.claude/` 与 `~/.claude.json` 一起换，桌面版和终端不再共用同一份登录态。快照走 APFS copy-on-write 克隆，不重复占空间；槽位卡上的 `CLI` 角标表示这个槽位也存了终端状态。终端里开着 `claude` 时切换会被拒绝。
+- **Claude Duet 受管、但不占槽位**：Duet 是独立 App（bundle `com.anthropic.aibo.macOS`，可执行名 `Aibo`），登录态在 App Group 容器里且受保护，**归档不成槽位**。工具对它只做三件事：界面显示「Duet 运行中」、切换槽位前先退出它、代理掉线时由保镖一并停掉。
+- **槽位可绑定出口**：给某个槽位声明「就走这条线」，切过去时先换线路再切账号；没绑定的槽位沿用本次扫描最优节点。绑定优先于扫描结果。只读扫描用 `node-scan`，应用最优节点用 `node-apply`。
+- **运行期守护**：放行后每 10s 采样出口、每 60s 跑整轮审计；**是否熔断由保护层实测判**——TUN 网卡在线、系统代理指向 Clash 端口、`now` 链仍钉在固定节点、节点经内核两轮实测可达、置顶规则仍生效，任何一条失效当场停 Claude；内核 API 这类会偶发超时的信号隔 2 秒两轮确认。出口采样走系统代理（Claude 自己走的就是这条）：失败 1 秒复检、再隔 3 秒第三探，采到的 IP 与基线不同当场熔断；三次都采不到只记证据，交给保护层判。整轮审计失败先复检一次，且仅当失败项里含硬性项才停。拦截写 `incidents.log` 并走窗口横幅 / 菜单栏 / 系统通知三条提醒；另一路漂移巡检记录时区与代理设置，回滚其它软件偷偷做的改动。
+- **界面读数别反推**：首页圆环里是「16/16」（通过项数 / 总项数），环色只回答「能不能启动」；四维加权合成分只用于诊断与排序，不进主视觉。分数低不等于起不来，IP 纯净度分数与判定也同理。
+- **更新链路**：核心脚本对齐仓库 `main` + 根 `SHA256SUMS`；App 对齐 GitHub `latest` 的 app-only 包 + `SHA256SUMS-release.txt`。两条通道独立，任一失败不被另一条的成功掩盖；更新后自检采用回归对比（见[在 App 内检查并更新](#在-app-内检查并更新)）。
+
+## IP 纯净度与网站对照
+
+自动判定回答两个问题：**IP 信誉多少分**（宽口径，参考 Trust Score）和**这次能不能启动**（硬门槛）。两者分开读：
+
+- **硬门槛**：代理 / VPN / Tor 出口，以及机房转租段（分数低于 30）会判 `fail` 并拦启动；机房默认 55 分只提示、住宅拨号线路 75 分固定提示、类型不明不给数字分数只提示。
+- **取证原则**：「没查」不能冒充「查干净了」，也不能推翻「查过且干净」；免费源限流时沿用已验证结论或封顶 85，不再冤枉线路。
+- **网站对照（人工复核）**：主界面「IP 纯净度」行点 **「对照」** 打开面板，内置 `ip.net.coffee` / `ping0.cc` / `scamalytics` / `ipinfo` 四个站点，支持自定义网址（用 `{ip}` 代表当前出口 IP，最多 12 个，保存在 `checks.json` 的 `purity_sites`）。页面在应用内 `WKWebView` 临时会话打开（不继承系统浏览器 Cookies，关闭即销毁），也可以改用隔离浏览器（`open-safe`）。**外部网站只供人看，不抓取、不解析、不写回判定。**
+- 终端：`purity-sites` 列出站点；`open-purity-site <站点名|网址>` 用隔离浏览器打开。
+
+完整算法、降级规则与常见疑问见 **[IP 纯净度说明](docs/ip-purity.md)**；评分显示不对或对照页打不开见[排障手册 §5 / §10](docs/troubleshooting.md)。
+
 ## 用途声明
 
 本项目用于在合规地区管理多个 Claude 账号的本地环境与登录态，面向因出差、旅居等原因身处支持地区的用户。请遵守 Anthropic 服务条款；禁止用于账号转售、共享、代注册或规避地区限制。本地环境检查只影响本机配置，不改变服务端记录，也不构成账号不被限制的保证。
-
-## 重点能力
-
-- **四维加权评分**：身份 / 隔离 / 一致 / 守护四个维度，用来诊断和排序。首页**不显示这个分**——圆环里是「16/16」（通过项数 / 总项数），环的粗细只做边框、颜色只回答「能不能启动」。分数低不等于起不来：IP 纯净度偏低会让分掉下来，但它只是软信号。
-- **一槽一套环境**：切 A–H 时连同 Claude Code 的 `~/.claude/` 与 `~/.claude.json` 一起换，桌面版和终端不再共用同一份登录态。快照走 APFS copy-on-write 克隆，不重复占空间；槽位卡上的 `CLI` 角标表示这个槽位也存了终端状态。终端里开着 `claude` 时切换会被拒绝。
-- **Claude Duet 受管、但不占槽位**：Duet 是 2026-10 上线的独立 App（bundle `com.anthropic.aibo.macOS`，可执行名 `Aibo`），和桌面版共用同一个 claude.ai 账号，但登录态在 App Group 容器里（用户态读写 `Operation not permitted`），Cookies 的 Safe Storage 密钥又在独立 keychain access group —— **归档不成槽位**。工具对它只做三件事：界面显示「Duet 运行中」、切换槽位前先把它退出（它不随槽位切换，需要时自己重开）、代理掉线时由保镖一并停掉（它是常驻后台 agent，没有窗口可收尾，是最容易裸连重试的那个）。
-- **槽位可绑定出口**：给某个槽位声明「就走这条线」，切过去时先换线路再切账号；没绑定的槽位沿用本次扫描最优节点。绑定优先于扫描结果。
-- **运行期守护**：放行后每 10s 采样出口、每 60s 跑整轮审计；**是否熔断由保护层实测判**——TUN 网卡在线、系统代理指向 Clash 端口、`now` 链仍钉在固定节点、节点经内核两轮实测可达、置顶规则仍生效，任何一条失效当场停 Claude（不攒轮数：封号是瞬时的）；内核 API 这类会偶发超时的信号隔 2 秒两轮确认。出口采样走系统代理（Claude 自己走的就是这条）：失败 1 秒复检、再隔 3 秒第三探，采到的 IP 与基线不同当场熔断；三次都采不到只记证据，交给保护层判。整轮审计失败先复检一次，且仅当失败项里含硬性项才停（只有探测项失败不熔断）。拦截写 `incidents.log` 并走窗口横幅 / 菜单栏 / 系统通知三条提醒。另一路漂移巡检记录时区与代理设置，回滚其它软件偷偷做的改动。
-
-### IP 纯净度怎么算
-
-分数与判定是两把尺子，必须分开读：
-
-- **起始分由类型决定**。有正面住宅证据的干净出口就是 100 分；住宅拨号线路一档 75 分；机房更低。类型只由**结构证据**判定（机房标志 / 代理特征 / Tor / PTR / 运营商名），**不受信誉分影响**——否则同一个出口 risk_score 差 1 分，类型标签、分数和动作建议会一起翻。
-- **风险与滥用按连续刻度扣分**，没有档口跳变：风险分每 5 分扣 1 分信誉（60 分以上封顶扣 12），滥用记录 1 次扣 5 分、45 次以上扣 14。
-- **住宅要正面证据**：ipinfo widget 的 `asn.type=isp`、住宅白名单命中、PTR 家宽特征，三者之一成立才算住宅。三者皆无报「未评级(类型证据缺失)」且**不给数字分数**——放一个猜的分数不如不放，判定照常只提示不拦。
-- **「没查」不能冒充「查干净了」，但也不推翻「查过且干净」**：缺 `risk_score`、只剩一家风险源、或整轮降级时，**如果这条出口之前验出过完整结论**，分数、类型、运营商、判定全部沿用上次实测，只补一句「本次取证不全（仅一家风险源可达）」，并保留原来那份缓存不动；**只有从未验证过的出口**才封顶 **85** 且最多给「仅提示」（`类型预估·未实测信誉` / `风险未验证·封顶`）。类型若真的变了（住宅变机房）则不沿用，照常给新结论。取证不全的结果不会触发后台重复问源；点「重新检查」会立刻重新拉取。
-- **取数失败不冤枉线路**：ipinfo 的 `/json` 与 `widget/demo` 共用同一份免注册额度，共享出口很容易打满（限流按**调用方**算，同一条出口连查 `8.8.8.8`、`1.1.1.1` 也全 429）。真的整条类型证据都取不到时，文案写「未评级(ipinfo 限流)」+ 标记「·类型源限流」，**不会**劝你换节点——那时手上没有任何证据说这个出口不好。
-- **Scamalytics 只做展示口径**：页面声明看不到本 IP 直接流量时，给的是运营商地址池整体先验分，展示为 `欺诈分17(运营商整体·低风险)`，不参与扣分与判定。
-
-分数与「能不能开」会背离：65 分的代理/VPN 节点会被硬门槛排除，49 分的机房节点反而可用。`node-scan` 报告会逐条写出排除原因。
-
-### 网站对照（人工复核）
-
-纯净度详情多了「对照」入口：把当前出口 IP 填进检测网站，在应用内的临时会话窗口（`WKWebView`，不继承系统浏览器 Cookies，关闭即销毁）里打开，供人工复核。
-
-- **默认站点开箱即用**：`ip.net.coffee` / `ping0.cc` / `scamalytics` / `ipinfo`；也支持自定义网址（用 `{ip}` 代表当前出口 IP，例如 `https://example.com/?ip={ip}`），保存在 `~/.claude-switcher/checks.json` 的 `purity_sites`（只收 http/https，只认 `{ip}` 占位符，最多 12 个，可恢复默认）。
-- **只打开页面，不抓取、不解析、不写回判定**：外部站点多为 JS 渲染、有反爬，且分数口径不同（风控值 / 欺诈分 / Trust Score），结果只适合人工对照。
-- 终端：`purity-sites` 列出站点；`open-purity-site <站点名|网址>` 复用 `open-safe` 的一次性隔离浏览器打开。
-
-### 节点治理
-
-只读扫描当前控路 Selector 的候选节点并排名，按纯净度给出结论，不切节点、不动守护、不写 `iphistory`。
-
-「应用最优节点」只在门禁允许时出现，按下时实时复核门禁、切后复查出口国家，任一步不达标自动回滚。当前控制链是自动选路（`Fallback` / `URLTest`，例如 `Selector → Fallback` 只挂两个固定 IP）时，不报错也不算跳过，直接给结论「没有可手动比较的候选 · 保持现状」——那种结构里换节点等于换出口 IP。
-
-### 更新链路
-
-两条独立通道，任一失败都不被另一条的成功掩盖：
-
-| 通道 | 对齐 | 校验 | 失败后果 |
-|---|---|---|---|
-| 核心脚本 | 仓库 `main` | 根目录 `SHA256SUMS` | 保留旧核心，流程不继续替换 App |
-| 界面 App | GitHub `latest` 的 app-only 包 | Release 的 `SHA256SUMS-release.txt` | App 回滚旧包，核心不跟着回退 |
-
-**更新后的自检是回归对比**：换核心前先用旧核心存一份检查基线，换完只有「原来 ok 的项变 fail」才回滚。环境本来就有的问题（或只有新核心才查得出来的问题）不阻塞更新，但会在完成输出里如实列出，回滚原因写入 `~/.claude-switcher/update-rollback.txt`。
 
 ## 安装
 
@@ -161,12 +145,12 @@
 
 ### 方式一：拖入应用程序（推荐）
 
-从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`，双击打开磁盘映像，把**「Claude 环境检查器.app」拖入「Applications」**，然后首次打开 App。
+从 [最新版 Release](https://github.com/huanfine/claude-switcher/releases/latest) 下载 `*-macos-universal-full.dmg`，双击打开磁盘映像，把**「Claude 环境检查器.app」拖入「应用程序」**，然后**首次打开** App。
 
 顺序是这样的：
 
 1. App 校验内嵌组件（核心脚本、STUN 探针、守护、安装器）的 SHA256；
-2. 以 `installer/install.command --from-app` 安装核心与守护，弹一次管理员授权；
+2. 以 `installer/install.command --from-app` 安装核心与守护，弹一次**管理员密码**授权；
 3. 授权完成后自动继续环境检查，不需要再回终端。
 
 打不开 DMG 时，下载同版本 `*-macos-universal-full.zip`，解压后同样拖入「应用程序」。**不需要双击命令、不需要解压隐藏目录、不需要另装 installer-kit、不需要 Xcode。**
@@ -223,7 +207,7 @@ App 完成启动准备与环境检查后，会主动检查两个通道，发现�
 
 点**「立即更新」**后：先更新核心 → 成功后再下载、校验并原子替换 App → **自动重新启动到新界面**。更新期间禁止退出，也会暂停检查、修复和切换账号；旧版 App 里点不动的「重新启动 App」不再需要——换装成功后由新核心结束旧进程并重新打开新版（终端手动 `update-app` 与后台自动通道不会碰正在运行的 App，下次启动生效）。
 
-设置里的**「后台自动更新 App」**只控制每 12 小时的后台安装通道；关闭后启动提示与手动更新仍可用。`touch ~/.claude-switcher/update-hold` 也只暂停后台更新。
+设置里的**「后台自动更新 App」**只控制每 12 小时的后台安装通道；关闭后启动提示与手动更新仍可用。`touch ~/.claude-switcher/update-hold` 也只暂停后台更新（核心改动尚未推送时可用它防止被远端旧版回滚）。
 
 只想检查、不写入任何运行工件：
 
@@ -250,7 +234,7 @@ cd claude-switcher
 # 双击 installer/安装.command，自动识别代理客户端、代理组名与地区目标
 ```
 
-安装器在本机编译界面 App、装入核心脚本与保镖 / 时区巡检。产物为 ad-hoc 签名、未公证，首次被 Gatekeeper 拦截时右键打开，或到「系统设置 → 隐私与安全性」放行。手动打包见 `scripts/package-macos.sh`；打 `v*` 标签推送即触发 `.github/workflows/release.yml` 自动构建并发布全平台安装包。
+安装器在本机编译界面 App、装入核心脚本与保镖 / 时区巡检。产物为 ad-hoc 签名、未公证，首次被 Gatekeeper 拦截时右键打开，或到「系统设置 → 隐私与安全性」放行。手动打包见 `scripts/package-macos.sh`；发版流程与文档同步清单见 [docs/releasing.md](docs/releasing.md)。
 
 Windows / Linux Beta 见 [windows/README.md](windows/README.md) · [linux/README.md](linux/README.md)。浏览器侧检测页在 `docs/`，线上地址 [huanfine.github.io/claude-switcher](https://huanfine.github.io/claude-switcher/)，本地预览见 [docs/WEB-README.md](docs/WEB-README.md)。
 
@@ -384,7 +368,7 @@ shasum -a 256 ~/.local/bin/claude-switch.sh   # 与仓库 SHA256SUMS 核对
 | 文件 | 作用 | 键 |
 |---|---|---|
 | `~/.claude-switcher/env.json` | 环境层。安装器用 `env-set` 写入，运行期只读 | `proxy_mode` / `proxy_group` / `country` / `timezone` / `locale` / `clash_dir` / `fake_ip_range` |
-| `~/.claude-switcher/checks.json` | 检查项开关 | `disabled`（关闭的项）/ `strict`（升为硬门槛的项）/ `allowOptionalFailures` / `logging` / `app_auto_update` / `purity_sites`（纯净度对照站点） |
+| `~/.claude-switcher/checks.json` | 检查项开关与对照站点 | `disabled`（关闭的项）/ `strict`（升为硬门槛的项）/ `allowOptionalFailures` / `logging` / `app_auto_update` / `purity_sites`（纯净度对照站点） |
 | `/Library/Application Support/claude-switcher/tz-target` | root 巡检的时区目标 | 由 `fix` / `set-region` 原子发布（root:wheel 644） |
 
 两条纪律：**环境值不要写进代码**（改 `env.json` 用 `env-set`，不要 `sed` 改脚本）；**`env.json` 损坏时核心会直接 fail**，因为环境值错会把规则写进错误的代理组——这时用 `env-set` 重建。
@@ -407,7 +391,7 @@ shasum -a 256 ~/.local/bin/claude-switch.sh   # 与仓库 SHA256SUMS 核对
 
 | 能力 | macOS | Windows（Beta） | Linux（实验） |
 |---|---|---|---|
-| 逐项检查 | 16 项 | 14 项（缺 IP 纯净度 / 更优节点） | 14 项（同左） |
+| 逐项检查 | 16 项 | 14 项（未实现 IP 纯净度与 DNS 泄露） | 14 项（同左） |
 | 报告 v2 / 离线转换 | ✓ | ✓ | ✓ |
 | 一键修复 / A–H 切换 | ✓ | ✓ | ✓ |
 | 保镖（代理进程没了就停 Claude） | ✓ root LaunchDaemon | ✓ 计划任务 | ✓ |
@@ -439,8 +423,22 @@ shasum -a 256 ~/.local/bin/claude-switch.sh   # 与仓库 SHA256SUMS 核对
 | 点了「一键修复」看着什么都没修 | [§7 点了一键修复却看着什么都没修](docs/troubleshooting.md#7-点了一键修复却看着什么都没修) |
 | 「规则已是最新」与「没置顶」同时出现 | [§8 规则已是最新但规则没置顶](docs/troubleshooting.md#8-规则已是最新但规则没置顶) |
 | 检查更新失败 / 更新后还是旧界面 | [§9 检查更新或更新失败](docs/troubleshooting.md#9-检查更新或更新失败) |
+| 没有「对照」按钮 / 对照页打不开 | [§10 网站对照打不开或没有入口](docs/troubleshooting.md#10-网站对照打不开或没有入口) |
 
-架构纪律与验收标准见 [AGENTS.md](AGENTS.md)；分层结构、契约演进与已知缺口见 [ARCHITECTURE.md](ARCHITECTURE.md)；行为变化按时间倒序记在 [CHANGELOG.md](CHANGELOG.md)。
+## 文档地图
+
+| 文档 | 内容 |
+|---|---|
+| [docs/README.md](docs/README.md) | 全部文档入口，按任务 / 角色找文档 |
+| [docs/ip-purity.md](docs/ip-purity.md) | IP 纯净度算法、判定、降级与网站对照完整说明 |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | 按症状排查问题 |
+| [docs/releasing.md](docs/releasing.md) | 发版流程与文档同步清单 |
+| [CHANGELOG.md](CHANGELOG.md) | 版本变更记录 |
+| [SECURITY.md](SECURITY.md) | 安全边界与威胁模型 |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | 分层结构、契约演进与已知缺口 |
+| [AGENTS.md](AGENTS.md) | 维护者与 AI Agent 交接纪律 |
+| [docs/WEB-README.md](docs/WEB-README.md) | Web 版浏览器检测页说明 |
+| [windows/README.md](windows/README.md) · [linux/README.md](linux/README.md) · [mobile/README.md](mobile/README.md) | 各平台说明 |
 
 ## 来源与许可
 

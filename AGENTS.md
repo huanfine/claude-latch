@@ -417,7 +417,7 @@ App 退出时必须 `stopWatch()`。App 关了而巡检还在杀 Claude，是最
 3. **先复现再定性**：能在隔离环境复现或找到证据（日志、API 返回、上游 issue）才算普遍问题；无法复现先按个例处理并记录，除非有明确证据表明影响所有用户。
 4. **修复前先说清根因与范围**：向维护者说明「问题是什么、影响谁、为什么这样修、怎么验证」；破坏性/高风险改动仍需维护者确认后再执行。
 5. **不为修个例牺牲安全不变量**：不能为了让某个环境通过而放宽出口一致性、Kill-Switch、root 权限边界或供应链校验。
-6. **发布前检查**：测试全过、文档与 SHA256SUMS 同步、回滚路径明确；无法真机验证的平台必须如实标注。
+6. **发布前检查与文档同步**：测试全过、文档与 SHA256SUMS 同步、回滚路径明确；无法真机验证的平台必须如实标注。每个版本必须在 `CHANGELOG.md` 顶部新增 `## v<版本号>` 段落（Release 说明由 `scripts/release-notes.py` 自动提取），用户可见变化同步更新 `README.md` 与 `README.en.md`、相关 `docs/` 文档；完整逐步清单见 `docs/releasing.md`，发布门禁会拦住缺失的版本文档。
 
 ## Windows 版（windows/ 目录, Beta）
 
@@ -500,7 +500,7 @@ Linux 用户使用 `linux/` 下的 bash 版本。**开始之前必须先理解�
 - 不得改动 `/Library/Application Support/claude-switcher/`、`/Library/LaunchDaemons/local.claude-*`、`~/Library/LaunchAgents/local.claude-*`
 - 不得触发本机 `update`、不得执行安装器/卸载器
 
-日常开发默认流程：**只修改仓库文件 → 验证（本地只跑不影响安装态的测试/静态检查）→ 提交推送**。维护者已持续授权：每次修复完成并通过适用验证后，可直接提交并推送 `main`，无需逐次确认；推送前仍需 `git fetch origin main` 核对远端，不得覆盖他人工作，也不得提交故意保留的未跟踪交接文档。需要真机验证时，先询问维护者是否允许在本机部署。打 tag、发布 Release、执行安装器/更新器或修改真实账号与代理配置，仍须逐次明确授权。
+日常开发默认流程：**只修改仓库文件 → 验证（本地只跑不影响安装态的测试/静态检查）→ 提交推送**。维护者已持续授权：每次修复完成并通过适用验证后，可直接提交并推送 `main`，无需逐次确认；推送前仍需 `git fetch origin main` 核对远端，不得覆盖他人工作，也不得提交故意保留的未跟踪交接文档。需要真机验证时，先询问维护者是否允许在本机部署。打 tag、发布 Release、执行安装器/更新器或修改真实账号与代理配置，仍须逐次明确授权。**准备发版时按 `docs/releasing.md` 同步文档**：`CHANGELOG.md` 顶部新增对应版本段落（缺失会被发布门禁拦下），`README.md` / `README.en.md` 与相关 `docs/` 文档在同一提交更新；Release 说明自动从 CHANGELOG 提取，不再只生成 compare 链接。
 
 2026-12-14 本机（已获授权）的一次代理配置调整，改的是**订阅组**，别再「修回去」：`profiles/ZRmmvEW2wBLW.yaml` 与生成的 `clash-verge.yaml` 里 `☁️ 良心云·自动` 的 url-test `interval 30 → 300`、`🪢 固定IP·拨号` 的 fallback `15 → 120`。原因：`curl:35/35(TLS 握手失败)` 的微窗口和每 30 秒 41 路并发测速撞在一起。Verge 的 `osascript quit` 会被系统拒（-10004），内核只允许从 root 的 runtime 目录按 `path` 重载，实际可用的是 `PUT /configs?force=true` + **内联 payload**（`--data-binary @文件`，argv 塞不下 1.2MB）。重载前先快照 43 个 Selector 的 `now`，重载后逐个核对未变。
 

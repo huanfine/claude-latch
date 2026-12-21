@@ -38,6 +38,13 @@ jobs:
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
+      - name: Build release notes from CHANGELOG
+        run: |
+          set -euo pipefail
+          python3 scripts/release-notes.py "$VERSION" > "$RUNNER_TEMP/release-notes.md"
+          test -s "$RUNNER_TEMP/release-notes.md"
+          cat "$RUNNER_TEMP/release-notes.md"
+
       - name: Verify source checksums
         run: shasum -a 256 -c SHA256SUMS
 
@@ -112,6 +119,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
+          NOTES="${RUNNER_TEMP}/release-notes.md"
           ARCH_LABEL="$(cat build/ARCH_LABEL)"
           ASSETS=(
             "build/ClaudeSwitcher-${VERSION}-macos-${ARCH_LABEL}-full.dmg"
@@ -125,8 +133,9 @@ jobs:
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            gh release edit "$TAG" --title "Claude 切换器 ${VERSION}" --notes-file "$NOTES"
           else
             gh release create "$TAG" "${ASSETS[@]}" \
-              --generate-notes \
-              --title "Claude 切换器 ${VERSION}"
+              --title "Claude 切换器 ${VERSION}" \
+              --notes-file "$NOTES"
           fi

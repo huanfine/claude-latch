@@ -282,6 +282,30 @@ else
     bad "完整 DMG 挂载失败"
 fi
 
+# ---- 8. 文档与发布说明 ----
+echo ""
+echo "[8] 文档与发布说明"
+if python3 scripts/release-notes.py "$VERSION" >/dev/null 2>&1; then
+    ok "CHANGELOG.md 可生成 v$VERSION 发布说明"
+else
+    bad "CHANGELOG.md 缺少可用的 ## v$VERSION 段落（Release 说明自动取自这里）"
+    python3 scripts/release-notes.py "$VERSION" 2>&1 | tail -1 | while read -r line; do note "$line"; done
+fi
+for doc in README.md README.en.md CHANGELOG.md docs/README.md docs/ip-purity.md docs/troubleshooting.md docs/releasing.md; do
+    if [ -s "$doc" ]; then
+        ok "文档存在 $doc"
+    else
+        bad "缺少文档 $doc"
+    fi
+done
+for link in docs/README.md docs/ip-purity.md docs/releasing.md docs/troubleshooting.md; do
+    if grep -Fq "$link" README.md && grep -Fq "$link" README.en.md; then
+        ok "README 中英文均链接 $link"
+    else
+        bad "README 中英文缺少文档链接 $link"
+    fi
+done
+
 # ---- 结论 ----
 echo ""
 if [ "$FAILS" -eq 0 ]; then

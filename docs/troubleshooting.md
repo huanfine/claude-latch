@@ -1,6 +1,6 @@
 # 排障手册
 
-README 只保留症状索引，细节都在这里。命令前缀统一为 `~/.local/bin/claude-switch.sh`。
+README 只保留症状索引，细节都在这里。命令前缀统一为 `~/.local/bin/claude-switch.sh`。文档总入口见 [文档地图](README.md)。
 
 **先做一件事**：确认界面读的是哪份核心脚本。界面不自己判型，所有结论都来自核心脚本，两者版本不一致时，界面上看到的可能是旧结论。
 
@@ -164,3 +164,32 @@ FIX:WebRTC ✗ UDP 3478 规则没置顶 · 点「一键修复」
 | 启动时没有弹更新面板 | 没有新版、首轮检查尚未结束，或更新检查失败 | 从菜单打开「版本更新」点「重新检查」；只看 `update --check` 会漏掉 App 通道 |
 
 App 换装在磁盘余量低于 500 MB，或检查、修复、切换正在进行时会跳过；等当前操作结束、释放磁盘后再试。更新成功只代表工件已换新，不代表环境审计已放行，重新打开后仍会执行正常检查。
+
+---
+
+## 10. 「网站对照」打不开或没有入口
+
+**没有「对照」按钮**：先核对 App 与核心版本。入口由 App 提供，站点列表来自核心的 `purity-sites` 命令；旧核心 / 旧 App 组合会显示「核心脚本过旧，更新后可用网站对照」，不会伪造默认列表。
+
+```bash
+plutil -extract CFBundleShortVersionString raw "/Applications/Claude 环境检查器.app/Contents/Info.plist"
+~/.local/bin/claude-switch.sh purity-sites --json
+```
+
+第二条报未知命令或输出为空，说明核心还是旧版：按[第 1 条](#1-装完却是旧核心)升级核心，或直接安装最新 `*-full.dmg`。
+
+**面板里有站点，但页面空白 / 被拦截 / 要求验证**：对照窗口是应用内临时 `WKWebView` 会话（不继承系统浏览器 Cookies，关闭即销毁），部分检测站点有 JS 渲染、反爬或登录墙，内嵌会话可能过不去。可：
+
+1. 点「用隔离浏览器打开」，走 `open-safe` 的一次性隔离窗口（需要已安装 Chrome / Chromium / Edge / Brave 之一）；
+2. 或复制当前出口 IP，自己到系统浏览器打开对应站点对照。
+
+外部站点只用于人工复核，**不会**抓取解析或影响自动判定；页面打不开不是纯净度检查本身失败。
+
+**想添加自己的检测站点**：在「对照」面板自定义网址里填写，用 `{ip}` 代表当前出口 IP（例如 `https://example.com/?ip={ip}`）。只接受小写 scheme 的 `http/https`，最多 12 个，不能重复或带凭据；保存后写入 `~/.claude-switcher/checks.json` 的 `purity_sites`，可用「恢复默认」重置。命令行等价检查：
+
+```bash
+~/.local/bin/claude-switch.sh purity-sites
+~/.local/bin/claude-switch.sh open-purity-site ping0.cc
+```
+
+如果自定义站点保存后旧 App 一保存设置就丢失，说明 App 还是旧版（或不认识 `purity_sites` 键）；安装最新 App 后重试，不要手改 `checks.json` 绕过。

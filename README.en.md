@@ -4,7 +4,7 @@
 
 **A fail-closed account environment manager — stop real-IP leaks before Claude ever launches**
 
-[中文](README.md) · [GitHub](https://github.com/huanfine/claude-switcher) · [Troubleshooting (中文)](docs/troubleshooting.md)
+[中文](README.md) · [Documentation map (中文)](docs/README.md) · [Troubleshooting (中文)](docs/troubleshooting.md) · [Releases](https://github.com/huanfine/claude-switcher/releases)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-macOS%2013%2B-blue.svg)]()
@@ -19,9 +19,19 @@
 
 ## What it is
 
-Sixteen environment checks run before Claude starts. If a blocking check fails, the app is never launched. Once you are cleared, a runtime watchdog watches the egress and stops Claude the moment it changes. Accounts switch by whole-directory snapshot (eight independent profiles, A–H) instead of repeated sign-ins.
+Sixteen environment checks run before Claude starts. If a blocking check fails, Claude is never launched. Once you are cleared, a runtime watchdog watches the egress and stops Claude the moment it changes. Accounts switch by whole-directory snapshot (eight independent profiles, A–H) instead of repeated sign-ins.
 
 The desktop window is titled **Claude 环境检查器**; `ClaudeSwitcher` stays the repository, CLI script, and build-artifact name. The CLI entry point is `~/.local/bin/claude-switch.sh`. The UI is a single-file SwiftUI app — no Xcode project, no third-party dependencies.
+
+**Start here**: [Quick start](#quick-start) → [The 16 checks](#the-16-checks) → [Install](#install) → [Usage](#usage). For problems check the [troubleshooting guide (中文)](docs/troubleshooting.md); deep details live in the [documentation map (中文)](docs/README.md).
+
+## Quick start
+
+1. Download `*-macos-universal-full.dmg` from the [latest release](https://github.com/huanfine/claude-switcher/releases/latest).
+2. Drag **Claude 环境检查器.app** into **Applications**, open it for the first time, and approve the one-time administrator prompt.
+3. Wait for the 16 checks to finish. Click **一键修复** for fixable red items; network-dependent items (egress IP, ASN, IP purity, ecosystem reachability) require a different node.
+
+If you cannot open the DMG, use `*-macos-universal-full.zip` and drag the app over in the same way. The full package embeds the core script, STUN probe, daemons, and installer — no Xcode or terminal setup is needed.
 
 ![Screenshot](docs/screenshot.png)
 
@@ -31,121 +41,96 @@ Light and dark variants: [docs/images/](docs/images/).
 
 | | |
 |---|---|
-| **Blocks launch when** | the proxy is down, TUN is not capturing traffic, the egress country is wrong, the egress drifted, timezone or locale contradicts the IP, IPv6 bypasses the tunnel, DNS or WebRTC leaks, the bodyguard is offline, pinned rules are not loaded, or Claude is unreachable |
+| **Blocks launch when** | the proxy is down, TUN is not capturing traffic, the egress country is wrong, the egress drifted, timezone or locale contradicts the IP, IPv6 bypasses the tunnel, DNS or WebRTC leaks, the bodyguard is offline, pinned rules are not loaded, the ecosystem is unreachable, or IP purity hits a proxy/VPN/Tor hard gate |
 | **Keeps guarding after launch** | egress compared every 10s, full audit every 60s; Claude is stopped as soon as the protection layer confirms an outage |
 | **Does not judge** | the quality of your line, an account's history, or Anthropic's server-side decisions. Checks only change this machine's configuration |
-| **Does not guarantee** | "16 green" proves traffic went through the proxy at that moment — **not** that a dead proxy will not fall back to a direct connection. Only a `drill` proves that, and the result is recorded in the report's `fail_closed` field |
+| **Does not guarantee** | "16 green" proves traffic went through the proxy at that moment — **not** that a dead proxy will not fall back to a direct connection. Only a `drill` proves that, recorded in the report's `fail_closed` field |
 
-### The 16 checks
+## The 16 checks
 
-The eight items marked `*` can be disabled in Settings (see [reduced protection](#reduced-protection-not-recommended)); the other eight cannot.
+The 8 checks marked `*` can be disabled in Settings (see [Reduced protection](#reduced-protection-not-recommended)); the other 8 are mandatory. All 16 are enabled by default and take part in the launch gate; a disabled or downgraded check never counts as passed.
 
-| # | Check | Passes when | If it fails |
+| # | Check | Criterion | If it fails |
 |---|---|---|---|
-| 01 | Proxy core | the proxy process is alive and its config parses | start the proxy client |
-| 02 | TUN interface | a TUN device exists and the default route is captured | enable TUN / service mode in the client |
-| 03 | Egress IP | egress country equals the target country | switch nodes, or run `set-region` after changing region |
-| 04 | IP stability `*` | the current egress equals this instance's baseline | if the change is permanent, `ip-baseline accept` |
-| 05 | Timezone | system timezone equals the target and the root watchdog target agrees | `fix` aligns both in one step |
-| 06 | Locale | system language / region matches the target region | `fix` |
-| 07 | IPv6 | every active network service has v6 off | `fix` (all services, not just Wi-Fi) |
-| 08 | DNS tunnel | the client's Fake-IP range is hit and the upstream resolver sits in the target region | review the client's fake-ip / DNS config |
-| 09 | WebRTC `*` | STUN cross-probing finds no real address | `fix` switches to `reject`, or use a UDP-capable node |
-| 10 | Bodyguard daemon | the root LaunchDaemon is alive | `fix`; still red — rerun the installer |
-| 11 | Pinned rules | the first entry in the running kernel's `/rules` is this project's rule | `fix` (restarts the client once if needed) |
-| 12 | Client language `*` | the client UI language matches the target region | change the client language |
-| 13 | ASN type `*` | the network type is residential or acceptable | change the line |
-| 14 | IP purity `*` | an explainable score and verdict from six sources plus PTR | soft signal, never blocks launch; only a "datacenter" verdict advises switching |
-| 15 | Ecosystem reachability `*` | claude.ai / api.anthropic.com are reachable | fix the network, or switch nodes |
-| 16 | DNS leak `*` | upstream architecture is clean and encrypted resolution works | `fix` (rewrites the DNS block in Merge.yaml) |
+| 01 | Proxy core | Proxy process is online and its config parses | Start the proxy client |
+| 02 | TUN interface | TUN exists and owns the default route | Enable TUN / service mode |
+| 03 | Egress IP | Egress country equals the target country | Switch node, or run `set-region` |
+| 04 | IP consistency `*` | Current egress equals this instance's baseline | If permanently changed, `ip-baseline accept` |
+| 05 | Timezone | System timezone and root watchdog target match | `fix` |
+| 06 | Locale | System language / region matches the target | `fix` |
+| 07 | IPv6 | v6 is off on every active network service | `fix` |
+| 08 | DNS tunnel `*` | Client Fake-IP range hit + upstream resolver in target region | Check client fake-ip / DNS settings |
+| 09 | WebRTC `*` | STUN cross-check reveals no real address | `fix` to switch to `reject`, or use a UDP-capable node |
+| 10 | Bodyguard daemon | Root LaunchDaemon is online | `fix`; re-run the installer if still red |
+| 11 | Pinned routing rules | First live kernel `/rules` entry is ours | `fix` (may restart the client once) |
+| 12 | Client language `*` | Client UI language matches the target region | Change client language |
+| 13 | ASN property `*` | Residential or acceptable network type | Switch line |
+| 14 | IP purity `*` | Six sources + PTR; score and verdict are separate | Proxy/VPN/Tor and hosting sublease gates block launch; others warn. See [IP purity (中文)](docs/ip-purity.md) |
+| 15 | Ecosystem reachability `*` | claude.ai / api.anthropic.com reachable | Fix network or switch node |
+| 16 | DNS leak `*` | Clean upstream architecture + encrypted kernel resolution | `fix` (rewrites the managed DNS block in Merge.yaml) |
 
 ### The five verdicts
 
-| Verdict | Meaning | Blocks launch | Counts as a pass |
+| Verdict | Meaning | Blocks launch | Counts as passed |
 |---|---|---|---|
-| `ok` | measured and compliant | no | yes |
-| `warn` | advisory, does not block | no | **neither a pass nor a failure** |
-| `skip` | the user disabled this check | no | **never** |
-| `fail` | measured and failing | **yes** | no |
-| `config` | the environment layer is not configured (no proxy group / target country / timezone target), so nothing can be judged | **yes** | no |
+| `ok` | Measured and compliant | No | Yes |
+| `warn` | Advisory, does not block launch | No | **Neither passed nor failed** |
+| `skip` | User disabled this check | No | **Never** |
+| `fail` | Measured and non-compliant | **Yes** | No |
+| `config` | Environment layer is incomplete (proxy group / target country / timezone target missing) | **Yes** | No |
 
-`config` counts toward blockers exactly like `fail`: "not configured" is not "fine". `verdict` reports `incomplete` rather than a pass when every item was disabled.
+`config` counts as a blocker just like `fail`: "not configured" is not "fine". When `verdict` reviews a report with every check disabled, it returns `incomplete` rather than passed.
 
 ### Reduced protection (not recommended)
 
-Eight checks can be disabled: **04 IP stability / 08 DNS tunnel / 09 WebRTC / 12 client language / 13 ASN type / 14 IP purity / 15 ecosystem reachability / 16 DNS leak**.
+Settings allow disabling 8 optional checks: **04 IP consistency / 08 DNS tunnel / 09 WebRTC / 12 client language / 13 ASN property / 14 IP purity / 15 ecosystem reachability / 16 DNS leak**.
 
-What changes when you disable any of them:
+When disabled:
 
-- an orange "protection reduced" banner stays pinned to the main window and cannot be dismissed;
-- `check` appends `|防护降级:04,08,…` to its OK line, so a partial-protection machine is visible at a glance;
-- disabled items report as `skip`, and `verdict` never counts them as passes.
+- the main window shows a persistent orange **防护已降级** banner;
+- `check` appends `|防护降级:04,08,…` to its OK line;
+- disabled checks are `skip` in reports and never count as passed by `verdict`.
 
 ### Stricter baseline
 
-Promotes ecosystem reachability to a hard gate: with it on, an unreachable claude.ai / api.anthropic.com blocks launch **even if "downgrade failures to warnings" is checked**. Off by default — a network blip should not lock you out, at the cost of having to judge an edge case yourself.
+Promotes **ecosystem reachability** to a hard gate: when enabled, an unreachable claude.ai / api.anthropic.com blocks launch **even if "downgrade failures to warnings" is also on**. It is off by default.
 
 ### Egress baseline
 
-**IP stability asks one question: is the egress in use the fixed egress of this instance?** It does not count how many IPs appeared in the window. Being cut off while travelling and later returning to the original fixed IP is normal usage and leaves no warning.
+**IP consistency asks whether the current egress equals this instance's fixed egress**, not how many egresses appeared in a rolling window. Bouncing elsewhere, getting cut off, and returning to the original fixed IP is normal usage and leaves no warning.
 
-The first run records the current egress as the baseline; afterwards it is graded by egress type (an instance should not change egress within a week). When a change is permanent:
+The first run records the current egress as baseline; later checks classify by egress type (one instance should not change egress within a week). To permanently change egress:
 
 ```bash
-~/.local/bin/claude-switch.sh ip-baseline show     # current baseline and days pinned
-~/.local/bin/claude-switch.sh ip-baseline accept   # adopt the current egress
+~/.local/bin/claude-switch.sh ip-baseline show     # current baseline and age
+~/.local/bin/claude-switch.sh ip-baseline accept   # set current egress as the new baseline
 ```
 
-> The kill-switch is a **process-level emergency stop**, not a firewall-level fail-closed guarantee: a known window exists between tunnel loss and process termination. Full boundary: [SECURITY.md](SECURITY.md).
+> Kill-Switch is a **process-level emergency stop**, not a firewall-level fail-closed mechanism; a window exists between tunnel loss and process termination. See [SECURITY.md](SECURITY.md) for the full boundary.
+
+## Key capabilities
+
+- **One environment per slot**: switching A–H also swaps Claude Code's `~/.claude/` and `~/.claude.json`, so the desktop app and terminal never share a login. Snapshots use APFS copy-on-write clones; a `CLI` badge means the slot also holds terminal state. Switching is refused while `claude` runs in a terminal.
+- **Claude Duet is managed, not a slot**: Duet is a separate app (bundle `com.anthropic.aibo.macOS`, executable `Aibo`) whose login state lives in a protected App Group container and cannot be archived into a slot. The tool only shows "Duet running", quits it before switching slots, and stops it with the bodyguard on proxy failure.
+- **Slot-to-egress binding**: declare "this slot uses this line"; switching first changes the line and then the account. Binding outranks scan results. Use `node-scan` for a read-only scan and `node-apply` to apply the best node when gates allow.
+- **Runtime watchdog**: after launch, samples egress every 10s and runs a full audit every 60s. **The protection layer decides trips by direct measurement** — TUN interface online, system proxy pointing at Clash, `now` chain pinned to the fixed node, node reachable in two kernel rounds, pinned rules active; any failure stops Claude immediately. Occasionally timing-out kernel API signals are confirmed over two rounds 2s apart. Egress sampling goes through the system proxy (the same path Claude uses): a failed probe retries once after 1s and a third time after 3s; a different IP trips immediately; three misses record evidence and defer to the protection layer. A failed full audit is retried once and stops Claude only when a hard check failed. Trips write `incidents.log` and notify via window banner, menu bar, and system notification. A separate drift watchdog tracks timezone and proxy settings.
+- **How to read the UI**: the home ring shows **16/16** (passed / total); its color answers only "can I launch?". The weighted diagnostic score is never shown on the home screen. A lower score does not mean the app cannot launch — the same separation applies to IP purity score vs verdict.
+- **Update channels**: core script tracks repo `main` + root `SHA256SUMS`; app tracks GitHub `latest` app-only zip + `SHA256SUMS-release.txt`. The channels are independent; update self-checks use regression comparison (see [Check and update inside the app](#check-and-update-inside-the-app)).
+
+## IP purity and external cross-checks
+
+Automatic scoring answers two separate questions: **how reputable is this IP** (roughly aligned with Trust Score) and **can it launch Claude** (a hard gate).
+
+- **Hard gates**: proxy/VPN/Tor egress and hosting sublease ranges (score below 30) fail and block launch. Hosting defaults to 55 and only warns; residential relay lines are capped at 75 warn; unknown types show no numeric score and only warn.
+- **Evidence principle**: "not measured" must neither pretend to be clean nor override a previously verified clean result. When free sources rate-limit, keep a verified conclusion or cap at 85 — never blame the line for our failed lookup.
+- **External cross-check (manual)**: click **对照** on the **IP 纯净度** row to open a panel with built-in `ip.net.coffee` / `ping0.cc` / `scamalytics` / `ipinfo` sites and custom URLs (`{ip}` is replaced with the current egress IP, max 12, stored under `purity_sites` in `checks.json`). Pages open in a temporary `WKWebView` session (no system browser cookies, destroyed on close), or in an isolated browser via `open-safe`. **External sites are for human review only — nothing is scraped, parsed, or fed back into the verdict.**
+- CLI: `purity-sites` lists sites; `open-purity-site <name|url>` opens one in an isolated browser.
+
+Full scoring rules, degraded-evidence behavior, and FAQ: **[IP purity (中文)](docs/ip-purity.md)**. See [troubleshooting §5 / §10 (中文)](docs/troubleshooting.md) for wrong-looking scores or a blocked cross-check page.
 
 ## Disclaimer
 
-This project manages local environments and login state for multiple Claude accounts in supported regions, for users who are there because of travel, relocation, or similar reasons. Follow Anthropic's Terms of Service. Reselling, sharing, or bulk-registering accounts, or circumventing regional restrictions, is prohibited. Local checks only change this machine's configuration; they do not alter server-side records and are not a guarantee that an account will not be restricted.
-
-## Features
-
-- **Four-dimension weighted score** — identity / isolation / consistency / guard, used for diagnosis and ranking. The home screen **does not show this score**: the ring reads "16/16" (passed / total), its thickness is only a border, and its color answers only "can I launch?". A low score does not mean you cannot start: low IP purity drags it down while remaining a soft signal.
-- **One environment per slot** — switching A–H also swaps Claude Code's `~/.claude/` and `~/.claude.json`, so the desktop app and the CLI never share a session. Snapshots use APFS copy-on-write cloning, so unchanged data is not duplicated. A `CLI` badge on a slot card means that slot stores terminal state too; switching is refused while `claude` runs in a terminal.
-- **Per-slot egress pinning** — declare one fixed exit for a slot; switching there applies the node before switching accounts. Unbound slots use the best node from the current scan, and the pin outranks the scan.
-- **Runtime watchdogs** — the egress is sampled every 10s and the full audit runs every 60s. The stop decision is driven by the protection layer (TUN up, system proxy pointing at Clash, the active chain still pinned to the fixed node, the node reachable through the kernel over two rounds, and pinned rules verified); any failed local check stops Claude immediately. Egress samples whose IP differs from the baseline stop Claude at once; three empty samples are recorded as evidence and handed to the protection layer, and a failed full audit only stops Claude when a hard check (not just a probe) failed. Stops write `incidents.log` and surface via banner, menu bar, and notification. A separate drift watchdog records the timezone and proxy settings and rolls back silent changes made by other software.
-
-### How the IP purity score is computed
-
-The score and the verdict are two different rulers and must be read separately:
-
-- **The starting score comes from the type.** A clean exit with positive residential evidence scores 100; residential dial-up is its own tier at 75; datacenter is lower. Type is judged **only on structural evidence** (datacenter flags / proxy signatures / Tor / PTR / carrier name) and **never by the reputation score** — otherwise a one-point `risk_score` wobble would flip the label, the number, and the advice together.
-- **Risk and abuse deduct on a continuous scale**, with no tier jumps: one reputation point per five risk points (capped at 12 once risk passes 60), five points for one abuse record, fourteen above 45 records.
-- **Residential needs positive evidence**: `asn.type=isp` from the ipinfo widget, a residential whitelist hit, or a broadband PTR hostname. With none of the three the result reads "unrated (type evidence missing)" and **carries no number at all** — a guessed score is worse than none — while the verdict stays advisory.
-- **"Not checked" must not impersonate "checked and clean" — and must not overrule a verified pass either**: when `risk_score` is missing, only one risk source answers, or a round is degraded, **an exit that already has a complete verified conclusion keeps its score, type, carrier and verdict**, with a trailing note `本次取证不全 (only one risk source reachable)`; the verified cache row is left untouched. **Only an exit that has never been verified** is capped at **85** with at most an advisory verdict. If the type genuinely changed (residential → datacenter) nothing is carried over — the new conclusion stands. Degraded results never trigger background re-queries; **Recheck** re-fetches immediately.
-- **A failed source never blames your line**: ipinfo's `/json` and `widget/demo` share one keyless quota, and a shared exit exhausts it fast (the limit is per caller — querying `8.8.8.8` and `1.1.1.1` from the same exit both 429). When the type evidence genuinely cannot be fetched, the label reads "unrated (ipinfo rate-limited)" with a "type source rate-limited" flag and will **not** advise switching nodes — at that point there is no evidence against your exit at all.
-- **Scamalytics is display-only**: when the page declares it has no visibility into this IP's traffic, the number is the carrier pool's prior risk. It is shown with that qualifier and never affects the score or the verdict.
-
-Score and "can this open Claude" diverge on purpose: a 65-point proxy/VPN node is excluded by the hard gate while a 49-point datacenter node may still work. `node-scan` writes the exclusion reason for every candidate.
-
-### Cross-checking on external sites
-
-The purity detail now has a **Cross-check** entry: it fills the current egress IP into detection sites and opens them in an in-app ephemeral session window (`WKWebView`, no system-browser cookies, discarded on close) for manual comparison.
-
-- **Built-in defaults work out of the box**: `ip.net.coffee` / `ping0.cc` / `scamalytics` / `ipinfo`. Custom URLs are supported (`{ip}` stands for the current egress IP), stored in `purity_sites` under `~/.claude-switcher/checks.json` (http/https only, `{ip}` is the only placeholder, up to 12 entries, restorable to defaults).
-- **Opens pages only — never scrapes, parses, or feeds the verdict**: external sites are mostly JS-rendered, anti-bot protected, and use different rulers (risk value / fraud score / Trust Score), so their output is for human comparison only.
-- CLI: `purity-sites` lists the sites; `open-purity-site <name|url>` opens one via the one-off isolated browser behind `open-safe`.
-
-### Node governance
-
-A read-only scan ranks the candidates behind the current selector by purity. It never switches nodes, touches the daemons, or writes `iphistory`.
-
-"Apply best node" appears only when the gate allows it; pressing it re-checks the gate in real time, verifies the egress country afterwards, and rolls back automatically if any step fails. When the controlling chain is auto-routed (`Fallback` / `URLTest`, e.g. a `Selector → Fallback` holding two fixed IPs), the scan neither errors nor skips — it reports "no manually comparable candidates, keep the current state", because switching there just swaps the exit IP.
-
-### Update channels
-
-Two independent channels; a failure on one is never masked by success on the other:
-
-| Channel | Tracks | Verified against | On failure |
-|---|---|---|---|
-| Core script | repo `main` | root `SHA256SUMS` | old core is kept, the app is not replaced |
-| App | the app-only package of the GitHub `latest` release | the release's `SHA256SUMS-release.txt` | app rolls back, the core does not |
-
-**The post-update self-check is a regression comparison**: a baseline is captured with the old core first, and only items that used to be `ok` and now `fail` trigger a rollback. Problems the environment already had (or ones only the new core can detect) do not block the update but are reported honestly; the rollback reason is written to `~/.claude-switcher/update-rollback.txt`.
+This project manages local environments and login states for multiple Claude accounts in supported regions, for users who are in supported regions because of travel or residence. Follow Anthropic's terms of service; account resale, sharing, bulk registration, or region-restriction circumvention is prohibited. Local checks only affect this machine's configuration, do not change server-side records, and do not guarantee an account will not be restricted.
 
 ## Install
 
@@ -153,56 +138,56 @@ Two independent channels; a failure on one is never masked by success on the oth
 
 | Item | Requirement |
 |---|---|
-| System | macOS 13+, Apple Silicon or Intel (universal binary) |
-| Proxy | Clash Verge / FlClash / Shadowrocket / sing-box / ClashX / Surge, with working TUN |
-| Runtime | `python3` (via `xcode-select --install`) and the Claude desktop app |
-| Egress | the current egress country must not be CN — the installer locks country / timezone / locale from the egress IP |
+| OS | macOS 13+, Apple Silicon or Intel (universal binary) |
+| Proxy | Clash Verge / FlClash / Shadowrocket / sing-box / ClashX / Surge with working TUN |
+| Runtime | `python3` (install via `xcode-select --install`), Claude desktop |
+| Egress | Current egress country must not be CN — the installer locks country / timezone / locale from egress IP |
 
 ### Option 1: drag the app into Applications (recommended)
 
-Download `*-macos-universal-full.dmg` from the [latest release](https://github.com/huanfine/claude-switcher/releases/latest), open the disk image, drag **Claude 环境检查器.app** into **Applications**, then open it once.
+Download `*-macos-universal-full.dmg` from the [latest release](https://github.com/huanfine/claude-switcher/releases/latest), open the disk image, drag **Claude 环境检查器.app** into **Applications**, then open the app for the first time.
 
-What happens, in order:
+What happens next:
 
-1. the app verifies the SHA256 of its embedded components (core script, STUN probe, daemons, installer);
-2. it runs `installer/install.command --from-app`, which asks for administrator authorization once;
-3. the environment audit resumes automatically — no terminal step.
+1. The app verifies the embedded components (core script, STUN probe, daemons, installer) against SHA256.
+2. It runs `installer/install.command --from-app` to install core and daemons, asking for one administrator authorization.
+3. It continues with the environment check automatically; no terminal return needed.
 
-If the DMG will not open, download the matching `*-macos-universal-full.zip` and drag the app out the same way. **No command to double-click, no hidden directory to unpack, no separate installer-kit, no Xcode.**
+If the DMG will not open, use `*-macos-universal-full.zip` and drag the app over the same way. **No command double-click, hidden directory, separate installer-kit, or Xcode is required.**
 
-> The app is ad-hoc signed and not notarized. If Gatekeeper blocks the first launch, right-click → Open → confirm. If the installer cannot identify a Clash Verge `select` group, or finds several, it will not guess — it exits with a clear message; use `INSTALL.command` from the root of `*-installer-kit.zip` instead.
+> The app is ad-hoc signed and not notarized. On first Gatekeeper block, right-click the app → **Open** → confirm. If the installer finds multiple Clash Verge `select` groups or none, it exits explicitly instead of guessing; use `INSTALL.command` at the root of `*-installer-kit.zip` to choose manually.
 
-**Do not download from the old upstream `YOURSJEYO/claude-switcher` releases.** That core script does not know `node-scan` / `slot-node`; node scan fails with "script execution failed (exit code 2)".
+**Do not download from the old upstream `YOURSJEYO/claude-switcher` releases**: its core lacks `node-scan` / `slot-node`, so node scanning reports "script failed (exit 2)".
 
 ### What the installer writes
 
-| Location | Contents | Owner |
+| Path | Content | Owner |
 |---|---|---|
-| `~/.local/bin/claude-switch.sh` | the core script — the source of every verdict | user |
-| `~/.claude-switcher/` | STUN probe, `env.json`, `checks.json`, caches and logs | user |
-| `/Library/Application Support/claude-switcher/` | bodyguard and timezone watchdog scripts, timezone target file | **root:wheel**, not writable by the user (anti-escalation) |
-| `/Library/LaunchDaemons/local.claude-bodyguard.plist`<br>`/Library/LaunchDaemons/local.tz-watchdog.plist` | two root daemons | root |
-| `~/Library/LaunchAgents/local.claude-update.plist` | user-level auto-update, every 12 hours | user |
+| `~/.local/bin/claude-switch.sh` | Core script (source of all verdicts) | User |
+| `~/.claude-switcher/` | STUN probe, `env.json`, `checks.json`, caches, logs | User |
+| `/Library/Application Support/claude-switcher/` | Bodyguard and timezone watchdog scripts, timezone target | **root:wheel**, not writable by user |
+| `/Library/LaunchDaemons/local.claude-bodyguard.plist`<br>`/Library/LaunchDaemons/local.tz-watchdog.plist` | Two root daemons | root |
+| `~/Library/LaunchAgents/local.claude-update.plist` | User auto-update (every 12 hours) | User |
 
-Administrator authorization covers only the system directories. **A core-only sync** (when the app notices a different core version) needs no password and deletes no account slots, snapshots, `env.json`, or proxy configuration.
+Admin authorization is only for system directories. **Core-only sync** (when the app sees a different core version) needs no admin password and never deletes slots, snapshots, `env.json`, or proxy settings.
 
 ### Which package to use
 
-| File | Use it when |
+| File | Scenario |
 | --- | --- |
-| `*-macos-universal-full.dmg` / `.zip` | Recommended. App plus every embedded component; drag to install |
-| `*-app-only.dmg` / `.zip` | Self-contained app for updating the UI of an existing install; the core syncs from the bundle |
-| `*-installer-kit.zip` | Building from source (needs Xcode), or picking one specific proxy group among several |
-| `scripts/upgrade-core.sh` | Old machine, core-only upgrade, no account data touched |
-| `*-windows.zip` / `*-linux.tar.gz` | Windows / Linux Beta |
+| `*-macos-universal-full.dmg` / `.zip` | Recommended. App + embedded components; drag to install |
+| `*-app-only.dmg` / `.zip` | Standalone app for updating an existing install; core syncs with the bundle |
+| `*-installer-kit.zip` | Build from source (needs Xcode), or choose among multiple proxy groups |
+| `scripts/upgrade-core.sh` | Core-only upgrade without touching account data |
+| `*-windows.zip` / `*-linux.tar.gz` | Windows / Linux beta |
 
-> `*-installer-kit.zip` still contains Chinese-named files such as `installer/安装.command` that may appear garbled after extraction. The kit only uses `INSTALL.command` at its root — ignore the garbled ones.
+> `*-installer-kit.zip` still contains Chinese-named files such as `installer/安装.command` that may appear garbled after extraction; the kit only uses root-level `INSTALL.command`.
 
 ### Upgrading an existing install
 
-1. Download `*-macos-universal-full.dmg` from the [latest release](https://github.com/huanfine/claude-switcher/releases/latest);
-2. drag the new app into Applications over the old one, **fully quit** the old menu-bar app, then reopen;
-3. verify version and hashes:
+1. Download `*-macos-universal-full.dmg` from the [latest release](https://github.com/huanfine/claude-switcher/releases/latest).
+2. Drag the new app into Applications to replace the old one; **fully quit** the old menu-bar app and reopen.
+3. Verify version and hash:
 
 ```bash
 plutil -extract CFBundleShortVersionString raw "/Applications/Claude 环境检查器.app/Contents/Info.plist"
@@ -210,19 +195,19 @@ shasum -a 256 "$HOME/.local/bin/claude-switch.sh"
 curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/SHA256SUMS | grep 'core/claude-switch.sh'
 ```
 
-**Never copy a hash out of the docs** — the core script changes with every fix. Run **Repair** once after upgrading so the pinned rules realign with the new core.
+**Never copy a hard-coded hash from documentation** — the core script changes with fixes. After upgrading, click **一键修复** once so pinned rules realign with the new core.
 
-Releases that change only the core can use `scripts/upgrade-core.sh`; releases that change both the app and the core are best installed by dragging the new app in.
+For core-only changes use `scripts/upgrade-core.sh`; when both app and core changed, dragging the new app is simpler.
 
 ### Check and update inside the app
 
-After startup the app checks both channels and opens the Version Update panel when either has a new version: one row per channel, each with an "update available / up to date / check failed" badge and version, with the raw output folded under "Technical details".
+After startup preparation and environment checks, the app checks both channels and shows a **版本更新** panel if either has a newer version: one row per channel with status badge and version; raw output goes into **技术细节**.
 
-**Update now** updates the core first, then downloads, verifies, and atomically replaces the app, and **relaunches itself** to show the new UI. Quitting is blocked during an update, and checks, repairs, and account switches are paused. Old versions whose "Relaunch app" button did nothing are handled too: after replacing the bundle, the updated core terminates the old process and opens the new app automatically (manual `update-app` in a terminal and the background channel never kill a running app; the new version appears on next launch).
+Click **立即更新**: update core → then download, verify, and atomically replace the app → **automatically relaunch into the new UI**. Quitting is disabled during updates and checks/fixes/switches are paused. Manual `update-app` and background updates do not kill a running app; changes take effect on next launch.
 
-**Background app updates** in Settings controls only the 12-hour install channel; with it off, the startup prompt and manual updates still work. `touch ~/.claude-switcher/update-hold` pauses only the background channel too.
+The **后台自动更新 App** setting only controls the 12-hour background install channel; startup prompts and manual updates still work. `touch ~/.claude-switcher/update-hold` also pauses only background updates (useful when unpublished local core changes must not be rolled back).
 
-To check without writing runtime artifacts:
+Read-only check that writes no runtime artifacts:
 
 ```bash
 ~/.local/bin/claude-switch.sh update-check
@@ -230,12 +215,12 @@ To check without writing runtime artifacts:
 
 | Field | Values |
 |---|---|
-| `CORE_UPDATE` / `APP_UPDATE` | `current` / `available` / `unreachable` (network unreachable, retry later) / `error` (`skipped` when an app does not support it) |
-| `CORE_REMOTE_DATE` | remote core version date |
-| `APP_LOCAL` / `APP_REMOTE` | local and remote app versions |
-| `UPDATE_AVAILABLE` | `1` when at least one channel has a new version |
+| `CORE_UPDATE` / `APP_UPDATE` | `current` / `available` / `unreachable` (retry later) / `error` (`skipped` when the app is unsupported) |
+| `CORE_REMOTE_DATE` | Remote core date |
+| `APP_LOCAL` / `APP_REMOTE` | Local and remote app versions |
+| `UPDATE_AVAILABLE` | `1` when at least one channel has a newer version |
 
-A failure on either channel makes the command exit non-zero while the other channel's result is preserved.
+The command exits non-zero if either channel fails, while preserving the other channel's result.
 
 ### From source
 
@@ -245,155 +230,156 @@ cd claude-switcher
 # Double-click installer/安装.command — it detects the proxy client, group, and region target
 ```
 
-The installer compiles the UI app locally and installs the core script plus the bodyguard and timezone watchdogs. Builds are ad-hoc signed and not notarized: right-click to open, or allow them in System Settings → Privacy & Security. Manual packaging lives in `scripts/package-macos.sh`; pushing a `v*` tag triggers `.github/workflows/release.yml`, which builds and publishes every platform package.
+The installer builds the app locally and installs core, bodyguard, and timezone watchdog. Builds are ad-hoc signed and not notarized; right-click to open on Gatekeeper block. Manual packaging uses `scripts/package-macos.sh`; release process and documentation sync checklist live in [docs/releasing.md (中文)](docs/releasing.md).
 
-Windows / Linux Beta: [windows/README.md](windows/README.md) · [linux/README.md](linux/README.md). The browser-side check page lives in `docs/` and is served at [huanfine.github.io/claude-switcher](https://huanfine.github.io/claude-switcher/); preview instructions are in [docs/WEB-README.md](docs/WEB-README.md).
+Windows / Linux beta: [windows/README.md](windows/README.md) · [linux/README.md](linux/README.md). Browser-side check page lives under `docs/` and is published at [huanfine.github.io/claude-switcher](https://huanfine.github.io/claude-switcher/); local preview in [docs/WEB-README.md](docs/WEB-README.md).
 
 ### Supported proxy clients
 
 | Client | Rule pinning | Notes |
 |---|---|---|
-| Clash Verge | written and verified, rolled back on failure | default choice; `fix` restarts the client once so rules take effect |
-| FlClash | written and verified | same behaviour, different config path |
-| Shadowrocket | you add DOMAIN-SUFFIX rules yourself | exists as a VPN configuration, visible in `scutil --nc list` |
-| sing-box / ClashX / Surge | their own rules are left alone | the tool only checks, it does not rewrite them |
+| Clash Verge | Automatic, verified, rolled back on failure | Default; `fix` restarts the client once so rules take effect |
+| FlClash | Automatic, verified | Same, different config path |
+| Shadowrocket | Add DOMAIN-SUFFIX rules yourself | VPN configuration, visible in `scutil --nc list` |
+| sing-box / ClashX / Surge | Keep own rules | Checks only; never edits their config |
 
-Switch clients from the dropdown, or with `set-client <mode>` (`clash-verge|flclash|shadowrocket|sing-box|clashx|surge|auto`); the environment is re-audited afterwards.
+Switch client in the UI dropdown or with `set-client <mode>` (`clash-verge|flclash|shadowrocket|sing-box|clashx|surge|auto`), followed by an automatic re-audit.
 
 ## Usage
 
 ### First run
 
-1. Open the app and let the 16 checks finish;
-2. use **Repair** on the red ones — it only fixes what a script can fix (timezone, locale, IPv6, DNS architecture, pinned rules, WebRTC policy);
-3. egress IP, ASN type, IP purity, and ecosystem reachability depend on your line and subscription; the button will not turn them green — change nodes;
-4. log into slots B/C/D once each; afterwards A–H switch freely.
+1. Open the app and wait for the 16 checks to finish.
+2. Click **一键修复** for red items it can fix (timezone, locale, IPv6, DNS architecture, pinned rules, WebRTC policy).
+3. Egress IP, ASN property, IP purity, and ecosystem reachability depend on your line/subscription; the button cannot make them green — switch node.
+4. Log into slots B/C/D once each; afterwards A–H switch instantly.
 
 ### Daily use
 
-- **Switch accounts**: click a slot card, or `switch A|B|C|D`. The desktop app and the `claude` CLI keep separate state and are swapped together.
-- **Change region**: after changing country nodes, run `set-region` to re-lock country / timezone / locale.
-- **Pin an egress**: run `node-scan` once, click the link icon on the slot card and pick a candidate, or use `slot-node`. Clear the pin to go back to "decide from each scan".
-- **Inspect history**: `~/.claude-switcher/` holds `last-report.json` (latest structured report), `iphistory-*.log` (egress history), `incidents.log` (runtime interceptions), and `update.log` (auto-update).
+- **Switch account**: click a slot card or `switch A|B|C|D`. Desktop app and terminal `claude` keep separate state; switching swaps both.
+- **Change region**: after switching country node, run `set-region` to relock country / timezone / locale and the root timezone target.
+- **Pin egress**: run `node-scan`, then use the link icon on a slot card to pick a candidate, or use `slot-node`; unbind to return to "decide per scan".
+- **Inspect history**: under `~/.claude-switcher/` — `last-report.json` (latest structured report), `iphistory-*.log` (egress history), `incidents.log` (runtime trips), `update.log` (auto updates).
 
 ### Common workflows
 
-**First install on a new machine**
+**Fresh machine**
 
-1. Confirm the proxy is connected to a node in the target country — `curl -s https://www.cloudflare.com/cdn-cgi/trace | grep loc=` must not return `CN`;
-2. drag the DMG in, enter the administrator password once, and let the 16 checks finish;
-3. use **Repair** on the red items; whatever stays red is usually your line (egress IP / ASN / purity / reachability can only be fixed by switching nodes);
-4. open the app once more from Applications to confirm the menu-bar icon is there;
-5. log into slots A / B; for slots that also need terminal isolation, sign in to `claude` once from that slot.
+1. Connect the proxy to a node in the target country; check `curl -s https://www.cloudflare.com/cdn-cgi/trace | grep loc=` is not `CN`.
+2. Drag the DMG into Applications → enter the admin password once → wait for all 16 checks.
+3. Click **一键修复**; remaining red items are line issues (egress IP / ASN / purity / ecosystem — switch node).
+4. Open the app once from Applications and confirm the menu-bar icon exists.
+5. Log into slots A / B; log into `claude` again for slots that need terminal isolation.
 
-**Moving to another country**
+**Move to another country**
 
-1. switch to a node in the target country;
-2. run `~/.local/bin/claude-switch.sh set-region` — it re-locks country / timezone / locale and moves the root watchdog's timezone target with them;
-3. run `check` to confirm the egress country, timezone, and locale all followed;
-4. only when the egress really is permanently the new fixed IP, run `ip-baseline accept`.
+1. Switch the proxy client to a node in the target country.
+2. Run `~/.local/bin/claude-switch.sh set-region` to relock country / timezone / locale and the root watchdog timezone target.
+3. Run `check` to confirm egress country, timezone, and locale all changed.
+4. Only if egress permanently changed and will not switch back, run `ip-baseline accept`.
 
-**Moving an account to another machine**
+**Move an account to another machine**
 
 ```bash
 # old machine: export (password read from stdin, never in shell history)
 ~/.local/bin/claude-switch.sh snapshot-export B ~/Desktop/B.dmg
-# new machine: import (the target slot must be empty, otherwise it refuses)
+# new machine: import (target slot must be empty, otherwise refused)
 ~/.local/bin/claude-switch.sh snapshot-import ~/Desktop/B.dmg B
 ```
 
-The snapshot carries the whole login state, device fingerprint and credentials included. **The new machine still runs its own 16 checks** — the environment does not travel with the snapshot.
+The snapshot contains the whole login state, including fingerprint and credentials; **run the 16 checks again on the new machine** — the environment does not travel with the snapshot.
 
-**Core-only upgrade, UI untouched**
+**Core-only upgrade**
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/huanfine/claude-switcher/main/scripts/upgrade-core.sh)
 ~/.local/bin/claude-switch.sh fix
-shasum -a 256 ~/.local/bin/claude-switch.sh   # compare with the repo's SHA256SUMS
+shasum -a 256 ~/.local/bin/claude-switch.sh   # compare with repository SHA256SUMS
 ```
 
-**Suspecting the line**
+**Suspect the line**
 
-1. `node-scan` is read-only: it ranks candidates and states the exclusion reason for each (no switching, no touching the daemons);
-2. to switch, click "Apply best node" or run `node-apply <node>` — the entry point is absent when the gate forbids it;
-3. to pin one line: `slot-node set B <node>`, and switching to B applies the node before switching accounts.
+1. `node-scan` — read-only scan with ranking and per-node exclusion reasons (does not switch nodes, touch daemons, or write `iphistory`).
+2. To switch: click **应用最优节点** in the UI, or `node-apply <node>` when gates allow.
+3. To pin a line: `slot-node set B <node>` — switching to B changes line first, then account.
 
 ### Command reference
 
-All paths are relative to `~/.local/bin/claude-switch.sh`. Run `help` for full arguments and verdict meanings.
+All commands are prefixed with `~/.local/bin/claude-switch.sh`. Run `help` for full arguments and verdict meanings (grouped into daily / troubleshooting / region & client / slots & egress / maintenance).
 
 **Checks and reports**
 
-| Command | What it does |
+| Command | Description |
 |---|---|
-| `check` | silent full check, one line of output |
-| `checkdetail` | per-item detail for all 16 |
-| `checkdetail --json` | versioned report `claude-switcher-report/2`, also written to `last-report.json` |
-| `report [report]` | converts an existing text report to the same shape, no re-probe |
-| `verdict [report]` | read-only review: `established` / `violated` / `incomplete` |
-| `evidence <file>` | writes the result as JSON (0600, never overwritten) |
-| `drill [--auto\|--manual]` | fail-closed drill: proves a dead proxy does not fall back to direct |
-| `lease` / `lease-check` | issue / validate the 120-second launch lease |
+| `check` | Quiet overall check, one-line verdict |
+| `checkdetail` | Per-item detail for all 16 checks |
+| `checkdetail --json` | Versioned report `claude-switcher-report/2` + `last-report.json` |
+| `report [file]` | Convert an existing text report without re-probing |
+| `verdict [file]` | Read-only review: `established` / `violated` / `incomplete` |
+| `evidence <file>` | Write check evidence JSON (0600, create-only) |
+| `drill [--auto\|--manual]` | Fail-closed drill proving no direct fallback when proxy dies |
+| `lease` / `lease-check` | Issue / verify a 120-second launch lease |
 
-**Repair and switching**
+**Fix and switch**
 
-| Command | What it does |
+| Command | Description |
 |---|---|
-| `fix` | one-click repair; restarts the proxy client once after writing rules |
-| `switch A\|B\|C\|D` | switch slot (refused while `claude` runs in a terminal) |
-| `status` | current slot and environment state |
-| `set-region` | re-lock country / timezone / locale after changing nodes |
-| `set-client <mode>` / `get-client` | change / show the proxy client |
+| `fix` | One-click fix; restarts the proxy client once after writing rules |
+| `switch A\|B\|C\|D` | Switch account slot (refused while `claude` runs in terminal) |
+| `status` | Current slot and environment status |
+| `set-region` | Relock country / timezone / locale after changing country node |
+| `set-client <mode>` / `get-client` | Change / inspect proxy client |
 | `set-webrtc-policy <proxy\|reject>` | WebRTC UDP policy |
 
 **Nodes and egress**
 
-| Command | What it does |
+| Command | Description |
 |---|---|
-| `node-scan` | read-only ranking of candidate nodes by purity |
-| `node-apply [node]` | apply the best node when the gate allows, roll back if it fails |
-| `slot-node list / get / set / clear` | manage slot-to-egress pins |
-| `ip-baseline show / accept` | show / reset this instance's fixed egress |
+| `node-scan` | Read-only candidate scan ranked by purity |
+| `node-health` | Read-only per-hop pool check; names nodes timing out twice in a row; `watch` runs it every 15 minutes |
+| `node-apply [node]` | Switch to best node when gates allow, then pin; rolls back on failure |
+| `slot-node list / get / set / clear` | Manage slot-to-egress bindings |
+| `ip-baseline show / accept` | Show / reset this instance's fixed egress |
 
 **Maintenance**
 
-| Command | What it does |
+| Command | Description |
 |---|---|
-| `watch [interval] [full-cycle]` | runtime watchdog (default 10s / 60s) |
-| `fingerprint` | device fingerprint report (font region, GPU, VM) |
-| `cli-info` | read-only Claude Code CLI check (version / install method / conflicts) |
-| `diagnose-proxy --proxy URL` | standalone proxy transport diagnosis |
-| `open-safe <url>` | one-shot isolated browser; profile destroyed on close |
-| `purity-sites [--json\|--defaults]` | list IP purity cross-check sites (built-in defaults + custom) |
-| `open-purity-site <name\|url>` | open a cross-check site in the isolated browser, replacing `{ip}` with the current egress IP |
-| `snapshot-export <slot> <file>` / `snapshot-import <file> <slot>` | account snapshot export / import |
-| `export-diagnostics <file>` | redacted diagnostic bundle |
-| `get-check-config` / `set-check-config <json>` | read / modify check toggles |
-| `announcements check` / `announcements read` | announcements |
-| `update-check` | read-only check of both update channels |
-| `update [--check\|--auto]` / `update-app [--check]` | update the core / the app |
+| `watch [interval] [audit-cycle]` | Runtime watchdog (default 10s / 60s) |
+| `fingerprint` | Device fingerprint check (font region traits / GPU / VM) |
+| `cli-info` | Claude Code CLI read-only check (version / install method / duplicates) |
+| `diagnose-proxy --proxy URL` | Standalone proxy transport diagnosis |
+| `open-safe <url>` | One-off isolated browser window; temp profile destroyed on close |
+| `purity-sites [--json\|--defaults]` | List IP purity cross-check sites (built-in + custom) |
+| `open-purity-site <name\|url>` | Open a cross-check site in isolated browser; `{ip}` becomes current egress IP |
+| `snapshot-export <slot> <file>` / `snapshot-import <file> <slot>` | Account snapshot export / import |
+| `export-diagnostics <file>` | Redacted diagnostics bundle |
+| `get-check-config` / `set-check-config <json>` | Read / modify check settings |
+| `announcements check` / `announcements read` | Announcement check and read state |
+| `update-check` | Read-only dual-channel update check |
+| `update [--check\|--auto]` / `update-app [--check]` | Update core / update app |
 
 ### Configuration files
 
 | File | Purpose | Keys |
 |---|---|---|
-| `~/.claude-switcher/env.json` | environment layer; written by the installer via `env-set`, read-only at runtime | `proxy_mode` / `proxy_group` / `country` / `timezone` / `locale` / `clash_dir` / `fake_ip_range` |
-| `~/.claude-switcher/checks.json` | check toggles | `disabled` / `strict` / `allowOptionalFailures` / `logging` / `app_auto_update` / `purity_sites` (purity cross-check sites) |
-| `/Library/Application Support/claude-switcher/tz-target` | timezone target for the root watchdog | published atomically by `fix` / `set-region` (root:wheel 644) |
+| `~/.claude-switcher/env.json` | Environment layer, written by installer via `env-set`, read-only at runtime | `proxy_mode` / `proxy_group` / `country` / `timezone` / `locale` / `clash_dir` / `fake_ip_range` |
+| `~/.claude-switcher/checks.json` | Check settings and cross-check sites | `disabled` / `strict` / `allowOptionalFailures` / `logging` / `app_auto_update` / `purity_sites` |
+| `/Library/Application Support/claude-switcher/tz-target` | Root watchdog timezone target | Published atomically by `fix` / `set-region` (root:wheel 644) |
 
-Two rules: **never bake environment values into code** (change `env.json` with `env-set`, do not `sed` the script); and a **corrupt `env.json` makes the core fail on purpose**, because a wrong environment value writes rules into the wrong proxy group — rebuild it with `env-set`.
+Two rules: **never hard-code environment values** (use `env-set`, not `sed`); a corrupt `env.json` makes the core fail explicitly because wrong values would write rules into the wrong proxy group.
 
 ### Reports, leases, and evidence
 
-`checkdetail --json` emits `claude-switcher-report/2` after a full round and writes `~/.claude-switcher/last-report.json`; `report [report]` converts an existing text report to the same shape without re-probing. A report carries 16 stable IDs, criticality, per-item evidence and advice, the config fingerprint, and the core script hash, and is valid for 30 minutes.
+`checkdetail --json` outputs `claude-switcher-report/2` and writes `~/.claude-switcher/last-report.json`; `report [file]` converts existing text without re-probing. Reports contain 16 stable IDs, criticality, evidence and advice, config fingerprint, and core script hash, valid for 30 minutes.
 
-- **Launch authorization uses a lease** — `lease` issues a 120-second lease bound to the report ID, config fingerprint, and core script. `switch` validates it before launching Claude and revokes it immediately after. Any change to the environment, check toggles, node, slot, or account revokes it.
-- **`probes` is an optional extension** and does not participate in `config_fingerprint`; reports without it still parse. `probes.proxy` records proxy-path connectivity (`status` / `http_code` / `latency_ms`); `probes.direct` is always `unknown` while TUN is up (`reason=not_measured_while_tun_up`) rather than a misleading 0; `probes.drill` records the last drill's `tcp` / `dns` / `webrtc` counts, `null` when a probe is unavailable.
-- **`fail_closed` is always present** and answers a different question: has it been *proven* that a dead proxy does not fall back to a direct connection? Values: `unverified` / `violated` / `established` (evidence within 7 days) / `stale`. It is advisory — it never blocks launch and never enters blockers — but it is appended to the `check` OK line and pinned to the main window. Reports missing the field are treated as `unverified`, never as a pass.
+- **Launch authorization uses leases**: `lease` defaults to 120 seconds and binds report ID / config fingerprint / core script; `switch` verifies it before launching Claude and revokes it right after. Environment, check settings, node, slot, or account changes revoke the lease.
+- **`probes` is an optional extension**, excluded from `config_fingerprint`; old reports without it parse as before. `probes.proxy` records transport connectivity; `probes.direct` is `unknown` while TUN is up (`reason=not_measured_while_tun_up`), never masquerading as 0; `probes.drill` records latest drill counts.
+- **`fail_closed` is always present**: `unverified` / `violated` / `established` / `stale`. It is advisory — does not block launch or enter blockers — but appears on `check`'s OK line and the home screen. Missing in old reports is treated as `unverified`.
 
 ### Snapshots
 
-Slot snapshots prefer an encrypted DMG (AES-256) with the password read from stdin, so it never lands in shell history; when the disk-image service is unavailable the export falls back to an equally password-protected archive, and `snapshot-import` reads both. **Import refuses a non-empty target slot**, so an existing login state is never overwritten by accident.
+Slot snapshots export as encrypted DMG (AES-256) with the password read from stdin, never shell history; when disk imaging is unavailable it writes a password-protected compatible archive, and `snapshot-import` reads both. **Import refuses a non-empty target slot** to protect existing login state.
 
 ## Platform capability matrix
 
@@ -401,43 +387,57 @@ All three platforms share the report format and check IDs, but **protection dept
 
 | Capability | macOS | Windows (Beta) | Linux (experimental) |
 |---|---|---|---|
-| Per-item checks | 16 | 14 (no IP purity / best-node) | 14 (same) |
+| Per-item checks | 16 | 14 (no IP purity or DNS leak) | 14 (same) |
 | Report v2 / offline conversion | ✓ | ✓ | ✓ |
-| One-click repair / A–H switching | ✓ | ✓ | ✓ |
-| Bodyguard (stop Claude when the proxy dies) | ✓ root LaunchDaemon | ✓ scheduled task | ✓ |
-| Launch lease (120s one-shot authorization) | ✓ | ✗ | ✗ |
+| One-click fix / A–H switching | ✓ | ✓ | ✓ |
+| Bodyguard (stop Claude when proxy dies) | ✓ root LaunchDaemon | ✓ scheduled task | ✓ |
+| Launch lease (120s one-time grant) | ✓ | ✗ | ✗ |
 | Runtime egress watchdog | ✓ | ✗ | ✗ |
-| Drill `drill` (prove no direct fallback) | ✓ | ✗ | ✗ |
-| Offline verdict / `evidence` | ✓ | ✗ | ✗ |
-| Node scan / apply / slot pinning | ✓ | ✗ | ✗ |
+| Fail-closed drill | ✓ | ✗ | ✗ |
+| Offline review `verdict` / `evidence` | ✓ | ✗ | ✗ |
+| Node scan / apply / slot binding | ✓ | ✗ | ✗ |
 | WebRTC policy switching | ✓ | ✗ | ✗ |
-| Check toggles (reduced protection) | ✓ | ✓ | ✗ |
+| Check switches (reduced protection) | ✓ | ✓ | ✗ |
 | Encrypted snapshot export / import | ✓ | ✓ (format not compatible with macOS) | ✗ |
 | Auto-update (SHA256 verified) | ✓ | ✓ | ✗ |
-| UI | SwiftUI menu-bar app | WPF | Terminal menu |
+| GUI | SwiftUI menu-bar app | WPF | terminal menu |
 
-The missing rows are current boundaries, not a roadmap: **without `drill` there is no proof of fail-closed, and without `watch` coverage stops at "the proxy process died" — not "the egress quietly changed"**. "All green" means less on Windows and Linux; do not use them with the same expectations.
+The missing items are real current boundaries, not "coming later": **without `drill`, fail-closed cannot be proven; without `watch`, only "proxy died" is covered, not "egress silently changed"**. On Windows/Linux, "all green" means less than on macOS.
 
 ## Troubleshooting
 
-The full handbook is **[docs/troubleshooting.md](docs/troubleshooting.md)** (currently Chinese only). It is organized by symptom:
+See the **[troubleshooting guide (中文)](docs/troubleshooting.md)** for full steps:
 
 | Symptom | Section |
 |---|---|
-| Node scan fails with "exit code 2" after install | [§1 Old core after install](docs/troubleshooting.md#1-装完却是旧核心) |
-| Pinned-rules check stays red after a core upgrade | [§2 Rules never repinned](docs/troubleshooting.md#2-升级核心后规则置顶一直红) |
-| No menu-bar icon, or a blank app icon | [§3 Menu-bar icon missing](docs/troubleshooting.md#3-菜单栏看不到图标) |
-| WebRTC and pinned rules fail together | [§4 Node without UDP](docs/troubleshooting.md#4-节点不支持-udp) |
-| The score changed, or the fraud score is no longer 0 | [§5 Egress IP score looks wrong](docs/troubleshooting.md#5-出口-ip-评分看起来不对) |
-| Repair reports ✗ but a fresh check is green | [§6 Repair fails, check passes](docs/troubleshooting.md#6-一键修复报错但单独检查是绿的) |
-| Repair appears to change nothing | [§7 Repair changed nothing](docs/troubleshooting.md#7-点了一键修复却看着什么都没修) |
-| "Rules up to date" and "rule not pinned" together | [§8 Rules current but not pinned](docs/troubleshooting.md#8-规则已是最新但规则没置顶) |
-| Update check fails, or the UI is still old after updating | [§9 Update failures](docs/troubleshooting.md#9-检查更新或更新失败) |
+| Node scan says "exit 2" right after install | §1 Old core after install |
+| Rules stay red after core upgrade | §2 Rules stay red after core upgrade |
+| No menu-bar icon / blank icon | §3 Menu-bar icon missing |
+| WebRTC and pinned rules both fail | §4 Node does not support UDP |
+| Score changed / fraud score suddenly non-zero | §5 Egress IP score looks wrong |
+| One-click fix errors while individual checks are green | §6 One-click fix fails but checks are green |
+| One-click fix seems to do nothing | §7 One-click fix appears to do nothing |
+| "Rules up to date" and "not pinned" together | §8 Rules up to date but not pinned |
+| Update check fails / still old UI after update | §9 Update check or update fails |
+| No cross-check button / page won't open | §10 Website cross-check missing or blocked |
 
-Architecture discipline and acceptance criteria: [AGENTS.md](AGENTS.md). Layering, contracts, and known gaps: [ARCHITECTURE.md](ARCHITECTURE.md). Behaviour changes, newest first: [CHANGELOG.md](CHANGELOG.md).
+## Documentation map
+
+| Document | Content |
+|---|---|
+| [docs/README.md (中文)](docs/README.md) | Full documentation index by task / role |
+| [docs/ip-purity.md (中文)](docs/ip-purity.md) | IP purity scoring, verdicts, degraded evidence, and cross-check sites |
+| [docs/troubleshooting.md (中文)](docs/troubleshooting.md) | Symptom-based troubleshooting |
+| [docs/releasing.md (中文)](docs/releasing.md) | Release process and documentation sync checklist |
+| [CHANGELOG.md](CHANGELOG.md) | Version history |
+| [SECURITY.md](SECURITY.md) | Security boundary and threat model |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Layers, contracts, and known gaps |
+| [AGENTS.md](AGENTS.md) | Maintainer and AI-agent handoff discipline |
+| [docs/WEB-README.md](docs/WEB-README.md) | Web browser check page |
+| [windows/README.md](windows/README.md) · [linux/README.md](linux/README.md) · [mobile/README.md](mobile/README.md) | Platform guides |
 
 ## Origin and license
 
-Based on [YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher) (MIT License); the original copyright and license notice is preserved in [LICENSE](LICENSE). The UI rework, additional checks, node scan, and documentation have been maintained by huanfine since November 2026.
+Based on [YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher) (MIT License); original copyright and license remain in [LICENSE](LICENSE). UI rework, expanded checks, node scanning, and documentation maintenance since November 2026 are maintained by huanfine.
 
 MIT © Claude Switcher Contributors

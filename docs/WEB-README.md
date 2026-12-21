@@ -2,6 +2,8 @@
 
 零安装的浏览器侧环境自检页：手机 / 平板浏览器打开即测。纯静态、无构建、无第三方 JS/CSS 依赖，可直接由 GitHub Pages 托管。
 
+文档总入口见 [文档地图](README.md)。
+
 线上地址：<https://huanfine.github.io/claude-switcher/>（已启用：由本仓库 `main` 分支的 `docs/` 目录经 GitHub Pages 发布，HTTPS 强制开启；若站点回 404，按下方步骤检查 Pages 配置）
 
 ## 检测项
