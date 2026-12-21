@@ -520,7 +520,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # 必须带 -target,否则新 SDK 编出的二进制在老系统被拒启动
 if swiftc -O -parse-as-library -Xfrontend -disable-sandbox -target "$(uname -m)-apple-macos13.0" \
     "$REPO/app/main.swift" -o "$APP/Contents/MacOS/ClaudeSwitcher" \
-    -framework SwiftUI -framework AppKit; then
+    -framework SwiftUI -framework AppKit -framework WebKit; then
     echo "✓ App 编译完成($APP_VERSION)"
 else
     echo "✗ App 编译失败。若日志提示 SwiftUIMacros/插件缺失(macOS 26/27 常见),"
@@ -555,6 +555,10 @@ cat > "$APP/Contents/Info.plist" <<EOF
 	<key>LSMinimumSystemVersion</key><string>13.0</string>
 	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key><true/>
+	</dict>
 	<key>LSUIElement</key><true/>
 	<key>ClaudeSwitcherAutoRelaunch</key><true/>
 </dict>

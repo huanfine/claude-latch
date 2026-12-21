@@ -55,6 +55,8 @@ private final class Fixture {
           get-client) echo 'client=clash-verge' ;;
           get-check-config) cat "$root/check-config"; result get-config ;;
           set-check-config) printf '%s\n' "$2" > "$root/saved-config"; result set-config ;;
+          purity-sites) if [ "$2" = "--defaults" ]; then cat "$root/purity-defaults"; else cat "$root/purity-sites"; fi ;;
+          open-safe) if [ -f "$root/open-safe-output" ]; then cat "$root/open-safe-output"; else echo 'OK:已在一次性隔离浏览器打开'; fi; result open-safe ;;
           switch) delay switch; cat "$root/switch-output"; result switch ;;
           lease) echo 'OK:租约有效至 2099-01-01T00:00:00+00:00' ;;
           # 切槽位现在会先扫一遍节点。默认报告里 BEST 为空 = 没什么可换,
@@ -651,6 +653,88 @@ struct MenuBarModelTests {
                 let strict = config?["strict"] as? [String]
                 try expect(strict == ["生态可达性"], "保存必须原样带回安全基线")
                 try expect(f.calls.contains("checkdetail --json"), "保存成功后必须重新检查")
+            case "purity_link_normalization":
+                try expect(PurityLink.normalizedTemplate("example.com/ip/{ip}") == "https://example.com/ip/{ip}",
+                           "缺省 scheme 应补 https://")
+                try expect(PurityLink.normalizedTemplate("//example.com/{ip}") == "https://example.com/{ip}",
+                           "协议相对地址应补 https:")
+                try expect(PurityLink.normalizedTemplate("HTTP://example.com/{ip}") == "http://example.com/{ip}",
+                           "scheme 应归一为小写")
+                for bad in ["ftp://example.com/{ip}", "javascript:alert(1)", "data:text/html,x",
+                            "mailto:user@example.com", "https://example.com/{host}",
+                            "https://example.com/{ip}/{x}", "https://example.com/a b",
+                            "https://user:pass@example.com/{ip}", "https://example.com:abc/"] {
+                    try expect(PurityLink.normalizedTemplate(bad) == nil, "应拒绝非法网址：\(bad)")
+                }
+                try expect(PurityLink.nameFor("https://www.ping0.cc/ip/{ip}") == "ping0.cc",
+                           "默认名称应取 host 并去掉 www.")
+                try expect(PurityLink.resolved(template: "https://ipinfo.io/{ip}", ip: "66.17.65.38")
+                           == "https://ipinfo.io/66.17.65.38", "应替换 {ip}")
+                try expect(PurityLink.resolved(template: "https://example.com/?ip={ip}", ip: "2001:db8::1")
+                           == "https://example.com/?ip=2001:db8::1", "IPv6 出口也要能替换")
+                try expect(PurityLink.resolved(template: "https://example.com/{ip}", ip: "") == nil,
+                           "拿不到 IP 时带 {ip} 的站点不得打开")
+                try expect(PurityLink.resolved(template: "https://example.com/{ip}", ip: "1.2.3.4/evil") == nil,
+                           "非法 IP 字符必须拒绝")
+                try expect(PurityLink.resolved(template: "https://example.com/plain", ip: "")
+                           == "https://example.com/plain", "不带占位符的网址不依赖出口 IP")
+            case "purity_sites_round_trip":
+                try f.write("check-config", #"{"disabled":["DNS"],"allowOptionalFailures":true,"logging":false,"strict":["生态可达性"],"app_auto_update":false,"purity_sites":[{"name":"mine","url":"https://example.com/ip/{ip}"}]}"#)
+                let vm = f.vm()
+                vm.loadPuritySites()
+                try spin { !vm.puritySitesBusy }
+                try expect(vm.puritySitesSupported, "应从配置识别出 purity_sites")
+                try expect(vm.puritySites == [PuritySite(name: "mine", url: "https://example.com/ip/{ip}")],
+                           "应读取自定义站点，实际 \(vm.puritySites)")
+                vm.savePuritySites([PuritySite(name: "two", url: "https://two.example/{ip}")])
+                try spin { !vm.puritySitesBusy }
+                let saved = try String(contentsOf: f.root.appendingPathComponent("saved-config"), encoding: .utf8)
+                guard let data = saved.data(using: .utf8),
+                      let config = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw TestFailure(description: "保存的配置不是合法 JSON")
+                }
+                let sites = config["purity_sites"] as? [[String: Any]]
+                try expect(sites?.count == 1
+                           && sites?.first?["name"] as? String == "two"
+                           && sites?.first?["url"] as? String == "https://two.example/{ip}",
+                           "应写入新的对照站点")
+                try expect(config["disabled"] as? [String] == ["DNS"], "保存站点不能丢掉已有禁用项")
+                try expect(config["strict"] as? [String] == ["生态可达性"], "保存站点不能丢掉安全基线")
+                try expect(config["app_auto_update"] as? Bool == false, "保存站点不能改自动更新开关")
+                try f.write("purity-defaults", #"[{"name":"d1","url":"https://d1.example/{ip}"}]"#)
+                vm.restoreDefaultPuritySites()
+                try spin { !vm.puritySitesBusy }
+                let restored = try String(contentsOf: f.root.appendingPathComponent("saved-config"), encoding: .utf8)
+                guard let restoredData = restored.data(using: .utf8),
+                      let restoredConfig = try JSONSerialization.jsonObject(with: restoredData) as? [String: Any] else {
+                    throw TestFailure(description: "恢复默认后的配置不是合法 JSON")
+                }
+                let restoredSites = restoredConfig["purity_sites"] as? [[String: Any]]
+                try expect(restoredSites?.count == 1
+                           && restoredSites?.first?["name"] as? String == "d1"
+                           && restoredSites?.first?["url"] as? String == "https://d1.example/{ip}",
+                           "恢复默认应写回核心给出的默认列表，实际 \(String(describing: restoredSites))")
+                try expect(vm.puritySites.first?.name == "d1", "恢复默认后界面列表也应更新")
+            case "purity_sites_old_core_message":
+                try f.write("check-config", #"{"disabled":[],"allowOptionalFailures":false,"logging":true,"strict":[],"app_auto_update":true}"#)
+                let vm = f.vm()
+                vm.loadPuritySites()
+                try spin { !vm.puritySitesBusy }
+                try expect(!vm.puritySitesSupported, "旧核心没有 purity_sites 时应标记不支持")
+                try expect(vm.puritySites.isEmpty, "不支持时不应伪造站点列表")
+                try expect(vm.puritySitesMessage.contains("版本过旧"),
+                           "应明确提示更新核心，实际 \(vm.puritySitesMessage)")
+            case "purity_open_safe_invocation":
+                let vm = f.vm()
+                var gotOK = false
+                var gotOutput = ""
+                vm.openSafeURL("https://example.com/ip/1.2.3.4") { ok, output in
+                    gotOK = ok
+                    gotOutput = output
+                }
+                try spin { gotOK || !gotOutput.isEmpty }
+                try expect(gotOK && gotOutput.contains("一次性隔离浏览器"), "应走核心 open-safe，实际 \(gotOutput)")
+                try expect(f.calls.contains("open-safe https://example.com/ip/1.2.3.4"), "应把替换好的网址传给 open-safe")
             case "local_status_refresh":
                 let vm = f.vm()
                 vm.refreshAccountStatus()

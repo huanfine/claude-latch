@@ -122,6 +122,14 @@ The score and the verdict are two different rulers and must be read separately:
 
 Score and "can this open Claude" diverge on purpose: a 65-point proxy/VPN node is excluded by the hard gate while a 49-point datacenter node may still work. `node-scan` writes the exclusion reason for every candidate.
 
+### Cross-checking on external sites
+
+The purity detail now has a **Cross-check** entry: it fills the current egress IP into detection sites and opens them in an in-app ephemeral session window (`WKWebView`, no system-browser cookies, discarded on close) for manual comparison.
+
+- **Built-in defaults work out of the box**: `ip.net.coffee` / `ping0.cc` / `scamalytics` / `ipinfo`. Custom URLs are supported (`{ip}` stands for the current egress IP), stored in `purity_sites` under `~/.claude-switcher/checks.json` (http/https only, `{ip}` is the only placeholder, up to 12 entries, restorable to defaults).
+- **Opens pages only — never scrapes, parses, or feeds the verdict**: external sites are mostly JS-rendered, anti-bot protected, and use different rulers (risk value / fraud score / Trust Score), so their output is for human comparison only.
+- CLI: `purity-sites` lists the sites; `open-purity-site <name|url>` opens one via the one-off isolated browser behind `open-safe`.
+
 ### Node governance
 
 A read-only scan ranks the candidates behind the current selector by purity. It never switches nodes, touches the daemons, or writes `iphistory`.
@@ -356,6 +364,8 @@ All paths are relative to `~/.local/bin/claude-switch.sh`. Run `help` for full a
 | `cli-info` | read-only Claude Code CLI check (version / install method / conflicts) |
 | `diagnose-proxy --proxy URL` | standalone proxy transport diagnosis |
 | `open-safe <url>` | one-shot isolated browser; profile destroyed on close |
+| `purity-sites [--json\|--defaults]` | list IP purity cross-check sites (built-in defaults + custom) |
+| `open-purity-site <name\|url>` | open a cross-check site in the isolated browser, replacing `{ip}` with the current egress IP |
 | `snapshot-export <slot> <file>` / `snapshot-import <file> <slot>` | account snapshot export / import |
 | `export-diagnostics <file>` | redacted diagnostic bundle |
 | `get-check-config` / `set-check-config <json>` | read / modify check toggles |
@@ -368,7 +378,7 @@ All paths are relative to `~/.local/bin/claude-switch.sh`. Run `help` for full a
 | File | Purpose | Keys |
 |---|---|---|
 | `~/.claude-switcher/env.json` | environment layer; written by the installer via `env-set`, read-only at runtime | `proxy_mode` / `proxy_group` / `country` / `timezone` / `locale` / `clash_dir` / `fake_ip_range` |
-| `~/.claude-switcher/checks.json` | check toggles | `disabled` / `strict` / `allowOptionalFailures` / `logging` / `app_auto_update` |
+| `~/.claude-switcher/checks.json` | check toggles | `disabled` / `strict` / `allowOptionalFailures` / `logging` / `app_auto_update` / `purity_sites` (purity cross-check sites) |
 | `/Library/Application Support/claude-switcher/tz-target` | timezone target for the root watchdog | published atomically by `fix` / `set-region` (root:wheel 644) |
 
 Two rules: **never bake environment values into code** (change `env.json` with `env-set`, do not `sed` the script); and a **corrupt `env.json` makes the core fail on purpose**, because a wrong environment value writes rules into the wrong proxy group — rebuild it with `env-set`.

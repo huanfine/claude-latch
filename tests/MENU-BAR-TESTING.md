@@ -23,7 +23,7 @@ swiftc -O -parse-as-library -D CLAUDE_SWITCHER_TESTS \
   -module-cache-path _trash/menu-bar-demo/module-cache \
   app/main.swift tests/MenuBarFixture.swift \
   -o _trash/menu-bar-demo/MenuBarFixture \
-  -framework SwiftUI -framework AppKit
+  -framework SwiftUI -framework AppKit -framework WebKit
 
 cat > _trash/menu-bar-demo/fake-core.sh <<'SH'
 #!/bin/bash

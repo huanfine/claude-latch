@@ -4,6 +4,27 @@
 每条都注明**触发条件 / 影响组件 / 根因**，方便日后判断「这条改动到底动了什么」。
 更细的工程依据（代码位置、实测命令、负例对照）在 [AGENTS.md](AGENTS.md)。
 
+## v1.8.35-dev（2026-12-21）
+
+**IP 纯净度增加「网站对照」：自动判定为主，外部网站只做人工复核**。起因：纯净度依赖的免费源会限流（实测当前出口 ipinfo `/json` 与 `widget` 同时 429，类型证据靠 24h 缓存撑着），自造分数与 ping0.cc / scamalytics / ip.net.coffee 的口径也对不上；用户希望在纯净度里自己插入网站对照。
+
+### 新增
+
+- **核心：`checks.json` 新增 `purity_sites`**
+  影响组件：`core/claude-switch.sh`（`validate_purity_sites`：最多 12 个、只收 http/https、只认 `{ip}` 占位符、拒绝带凭据/重复/空白；`config-set` 对旧 App 省略该键的 payload 保留原值而不是重置；`DEFAULTS` 预置 ip.net.coffee / ping0.cc / scamalytics / ipinfo 四个站点；新增 `purity-sites` 与 `open-purity-site <站点名|网址>`，后者把 `{ip}` 换成当前出口 IP 后走既有 `open-safe` 隔离浏览器）。
+  触发条件：用户在纯净度详情里想用外部网站复核当前出口 IP。
+  行为：站点列表默认开箱即用，可增删/恢复默认；对外部站点只负责「带 IP 打开页面」，不抓取、不解析、不入判定。`config_fingerprint` 不包含该键。
+  负例：`tests/test_purity_sites.py`（默认列表/自定义往返/旧 payload 保留/15 类非法输入拒绝/按名与按网址打开、`{ip}` 替换、缺 IP 拒绝）、`tests/test_optional_logging.py` 同步期望。
+
+- **App：纯净度「对照」面板 + 应用内临时会话浏览器**
+  影响组件：`app/main.swift`（`PuritySite` / `PurityLink` 规范化与 `{ip}` 替换；VM `loadPuritySites` / `savePuritySites` / `restoreDefaultPuritySites` / `openSafeURL`；`IP 纯净度` 行新增「对照」入口 → `PuritySheet`：本机判定全文、当前出口 IP、站点列表与移除/恢复默认、自定义网址表单；点击站点在 `WKWebView`（`nonPersistent` 数据存储）内打开，可后退/前进/刷新，亦可改用隔离浏览器；旧核心无 `purity_sites` 时提示升级而不伪造列表）。
+  触发条件：用户点纯净度行的「对照」。
+  行为：临时会话不继承系统浏览器 Cookies，关闭窗口即销毁；自定义网址保存到 `checks.json` 的 `purity_sites`，保存时保留其它设置键。
+  负例：`tests/MenuBarModelTests.swift` 新增 4 个场景（`purity_link_normalization`、`purity_sites_round_trip`、`purity_sites_old_core_message`、`purity_open_safe_invocation`）。
+
+- **构建：界面链接 WebKit，Info.plist 允许 WebView 加载 http**
+  影响组件：`scripts/package-macos.sh`、`installer/安装.command`、`.github/workflows/checks.yml`、`tests/test_menu_bar_model.py`、`AGENTS.md`（编译命令追加 `-framework WebKit`；App 模板 Info.plist 增加 `NSAppTransportSecurity.NSAllowsArbitraryLoadsInWebContent=true`，自定义 http 站点也可在临时 WebView 中打开）。
+
 ## v1.8.34-dev（2026-12-16）
 
 **更新装完自动重启，不再让用户在旧界面里点第二次**。第三方机器实测：旧版本 App（≤1.8.26）里点「立即更新」成功后，按面板提示点「重新启动 App」毫无反应；只能手动从菜单退出再打开。根因：旧 App 内存里跑的是旧 `relaunchApp()`（没有 `relaunching` 放行 / 兜底 `exit(0)` / 日志），`NSApp.terminate` 被退出守卫取消后 helper 空等超时静默退出；更新核心只改磁盘文件，改不到正在运行的界面代码。修复只落在「换装成功后怎么重启」这一条链路，不改变换装校验、熔断与失败回滚。

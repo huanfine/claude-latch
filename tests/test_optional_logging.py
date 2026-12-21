@@ -88,9 +88,18 @@ esac''')
         # 它缺席会让「设过安全基线」这件事在文件里无从体现,下次读回来只在内存里有。
         # app_auto_update 默认 True:保存时不带会被核心补上默认值,
         # 缺省语义 = 自动更新开(方案 2026-11-25 §4.2,方向安全)。
+        # 纯净度对照站点是新增键：旧 App 的 payload 不带它，等价于「这次不动」，
+        # 全新配置下补上内置默认列表（有自定义列表时由下面的专用用例盯着不被清空）。
+        default_sites = [
+            {"name": "ip.net.coffee", "url": "https://ip.net.coffee/{ip}"},
+            {"name": "ping0.cc", "url": "https://ping0.cc/ip/{ip}"},
+            {"name": "scamalytics", "url": "https://scamalytics.com/ip/{ip}"},
+            {"name": "ipinfo", "url": "https://ipinfo.io/{ip}"},
+        ]
         self.assertEqual(json.loads(self.settings.read_text(encoding="utf-8")),
                          {"disabled": ["DNS"], "allowOptionalFailures": True,
-                          "logging": False, "strict": [], "app_auto_update": True})
+                          "logging": False, "strict": [], "app_auto_update": True,
+                          "purity_sites": default_sites})
         self.assertEqual(stat.S_IMODE(self.settings.stat().st_mode), 0o600)
         run = self.support("config")
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

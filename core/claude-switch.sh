@@ -64,6 +64,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import uuid
 import zipfile
 
@@ -73,8 +74,19 @@ OPTIONAL = ("IP一致", "DNS", "WebRTC", "客户端语言", "ASN属性", "IP纯�
 ALL_CHECKS = ("代理内核", "TUN网卡", "出口IP", "IP一致", "时区", "地区", "IPv6", "DNS",
               "WebRTC", "保镖", "规则置顶", "客户端语言", "ASN属性", "IP纯净度", "生态可达性",
               "DNS泄露")
+# 纯净度对照站点:只负责在隔离浏览器里打开页面供人工对照,不抓取、不解析、
+# 不参与判定。{ip} 会在打开前替换成当前出口 IP(见 open_purity_site)。
+# 内置默认值只是 checks.json 里 purity_sites 的初始内容,用户可以增删或恢复默认。
+DEFAULT_PURITY_SITES = (
+    {"name": "ip.net.coffee", "url": "https://ip.net.coffee/{ip}"},
+    {"name": "ping0.cc", "url": "https://ping0.cc/ip/{ip}"},
+    {"name": "scamalytics", "url": "https://scamalytics.com/ip/{ip}"},
+    {"name": "ipinfo", "url": "https://ipinfo.io/{ip}"},
+)
+PURITY_SITE_LIMIT = 12
 DEFAULTS = {"disabled": [], "allowOptionalFailures": False, "logging": True,
-            "strict": [], "app_auto_update": True}
+            "strict": [], "app_auto_update": True,
+            "purity_sites": [dict(site) for site in DEFAULT_PURITY_SITES]}
 LOG_LIMIT = 512 * 1024
 
 # 检查报告契约。文本行仍然是人读的兼容层,JSON 才是机器契约:
@@ -199,10 +211,60 @@ def env_migrate(script):
 
 
 
+def _default_config():
+    result = dict(DEFAULTS)
+    result["purity_sites"] = [dict(site) for site in DEFAULTS["purity_sites"]]
+    return result
+
+
+def validate_purity_sites(value):
+    """对照网站列表(只供人工打开对照,不参与判定)。
+
+    只收 http/https;只允许 {ip} 占位符,出现别的花括号直接拒绝,免得以后
+    模板替换的语义悄悄变宽;拒绝带凭据(user:pass@)与重复 URL。
+    """
+    if not isinstance(value, list) or len(value) > PURITY_SITE_LIMIT:
+        fail()
+    result, seen = [], set()
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {"name", "url"}:
+            fail()
+        name, url = item.get("name"), item.get("url")
+        if not isinstance(name, str) or not isinstance(url, str):
+            fail()
+        name, url = name.strip(), url.strip()
+        if not 1 <= len(name) <= 40 or any(ord(c) < 32 or ord(c) == 127 for c in name):
+            fail()
+        if (not 1 <= len(url) <= 512
+                or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url)):
+            fail()
+        # 只收小写 scheme 前缀:bash 侧 open_safe / purity_site_url 的大小写匹配
+        # 只认 http:// 与 https://,在这里统一口径,别让校验放行、打开时又拒。
+        if not (url.startswith("http://") or url.startswith("https://")):
+            fail()
+        bare = url.replace("{ip}", "")
+        if "{" in bare or "}" in bare:
+            fail()
+        try:
+            parsed = urllib.parse.urlsplit(bare)
+        except ValueError:
+            fail()
+        if (parsed.scheme.lower() not in ("http", "https") or not parsed.netloc
+                or not parsed.hostname):
+            fail()
+        if parsed.username is not None or parsed.password is not None:
+            fail()
+        if url in seen:
+            fail()
+        seen.add(url)
+        result.append({"name": name, "url": url})
+    return result
+
+
 def validate(value):
     if not isinstance(value, dict) or set(value) - set(DEFAULTS):
         fail()
-    result = dict(DEFAULTS)
+    result = _default_config()
     disabled = value.get("disabled", [])
     if (not isinstance(disabled, list)
             or any(not isinstance(item, str) or item not in OPTIONAL for item in disabled)
@@ -224,6 +286,8 @@ def validate(value):
             if type(value[key]) is not bool:
                 fail()
             result[key] = value[key]
+    if "purity_sites" in value:
+        result["purity_sites"] = validate_purity_sites(value["purity_sites"])
     return result
 
 
@@ -231,7 +295,7 @@ def load_config():
     base, _ = paths()
     path = base / "checks.json"
     if not path.exists():
-        return dict(DEFAULTS)
+        return _default_config()
     try:
         with path.open(encoding="utf-8") as handle:
             value = json.load(handle)
@@ -275,7 +339,7 @@ def report_config():
     try:
         return load_config()
     except SystemExit:
-        return dict(DEFAULTS)
+        return _default_config()
 
 
 def parse_report_checks(text):
@@ -1123,7 +1187,20 @@ def main(args):
         if len(raw) > 16384:
             fail()
         try:
-            config = validate(json.loads(raw.decode("utf-8")))
+            incoming = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeError):
+            fail()
+        # 旧版 App 的 set-check-config 只认识旧的几个键,payload 里不会带 purity_sites。
+        # 省略表示「这次不动它」,不能当成「恢复默认」—— 否则用户在旧 App 里保存一次
+        # 设置,自己加的对照站点就被静默清空了。要恢复默认由新 App 显式写默认列表。
+        if isinstance(incoming, dict) and "purity_sites" not in incoming:
+            try:
+                incoming["purity_sites"] = load_config().get(
+                    "purity_sites", [dict(site) for site in DEFAULT_PURITY_SITES])
+            except SystemExit:
+                incoming["purity_sites"] = [dict(site) for site in DEFAULT_PURITY_SITES]
+        try:
+            config = validate(incoming)
         except (ValueError, UnicodeError):
             fail()
         base, _ = paths()
@@ -1137,6 +1214,18 @@ def main(args):
             os.replace(temporary, base / "checks.json")
             revoke_lease()
         except OSError:
+            fail()
+    elif action == "purity-sites" and len(args) in (1, 2):
+        arg = args[1] if len(args) == 2 else ""
+        if not arg:
+            for site in load_config()["purity_sites"]:
+                print(site["name"] + "\t" + site["url"])
+        elif arg == "--json":
+            print(json.dumps(load_config()["purity_sites"], ensure_ascii=False))
+        elif arg == "--defaults":
+            print(json.dumps([dict(site) for site in DEFAULT_PURITY_SITES],
+                             ensure_ascii=False))
+        else:
             fail()
     elif action == "probe" and len(args) == 2:
         document = probe_document(args[1])
@@ -7705,6 +7794,57 @@ open_safe() {
     echo "INFO:该窗口不继承你日常浏览器的 cookies/插件;在其中登录产生的会话会随窗口关闭一并丢弃"
 }
 
+# ---------- IP 纯净度:网站对照 ----------
+# 只负责「带着当前出口 IP 打开一个检测网站」,供用户人工对照。
+# 不抓取页面、不解析结果、不参与评分与启动判定 —— 外部站点是 JS 渲染、有反爬、
+# 口径各不相同(风控值 / 欺诈分 / Trust Score),抓回来的东西不能当判据。
+# 默认列表与自定义列表都在 checks.json 的 purity_sites(见 _support purity-sites)。
+purity_sites() {
+    support purity-sites "${1:-}" 2>/dev/null \
+        || { echo "FAIL:读取对照站点失败 · 检查配置后重试"; return 1; }
+}
+
+# 只把 {ip} 换成当前出口 IP;出现别的花括号或空白一律拒绝。
+# 与 Python 侧 validate_purity_sites 的口径保持一致:双端都挡,才不会被绕过。
+purity_site_url() {
+    local tmpl="${1:-}" bare ip=""
+    case "$tmpl" in
+        http://*|https://*) ;;
+        *) echo "FAIL:只允许 http/https 链接"; return 1 ;;
+    esac
+    case "$tmpl" in
+        *[[:space:]]*|*\"*|*\'*|*\\*) echo "FAIL:网址包含非法字符"; return 1 ;;
+    esac
+    bare="${tmpl//\{ip\}/}"
+    case "$bare" in
+        *'{'*|*'}'*) echo "FAIL:网址只支持 {ip} 占位符"; return 1 ;;
+    esac
+    if [ "$bare" != "$tmpl" ]; then
+        ip=$(curl -s --max-time 6 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null \
+             | sed -n 's/^ip=//p' | head -1)
+        case "$ip" in
+            ''|*[!0-9A-Fa-f:.]*) echo "FAIL:取不到当前出口 IP,无法替换 {ip} · 检查代理后重试"; return 1 ;;
+        esac
+        tmpl="${tmpl//\{ip\}/$ip}"
+    fi
+    printf '%s' "$tmpl"
+}
+
+open_purity_site() {
+    local target="${1:-}" tmpl="" sname surl url=""
+    case "$target" in
+        '') echo "FAIL:用法: claude-switch.sh open-purity-site <站点名|http(s)://网址>"; return 1 ;;
+        http://*|https://*) tmpl="$target" ;;
+        *)
+            while IFS=$'\t' read -r sname surl; do
+                [ "$sname" = "$target" ] && { tmpl="$surl"; break; }
+            done < <(support purity-sites 2>/dev/null)
+            [ -n "$tmpl" ] || { echo "FAIL:没有名为「${target}」的对照站点 · 运行 purity-sites 查看列表"; return 1; } ;;
+    esac
+    url=$(purity_site_url "$tmpl") || { echo "$url"; return 1; }
+    open_safe "$url"
+}
+
 # 加密归档降级格式:当 DiskImages 服务异常(create/attach/verify 全部卡住或
 # 报 Resource busy)时,不再赌 hdiutil,改用 openssl + tar。文件仍沿用用户给定
 # 的路径,靠首行 magic 与 DMG 区分;导入端两种都认。
@@ -10120,6 +10260,10 @@ help() {
   set-webrtc-policy <proxy|reject>   WebRTC UDP 策略;节点不支持 UDP 时用 reject(「一键修复」会自动切)
   get-client           打印当前选定的代理客户端
   open-safe <url>      在受控环境里打开链接
+  purity-sites [--json|--defaults]
+                       列出 IP 纯净度对照站点(内置默认 + 自定义)
+  open-purity-site <站点名|网址>
+                       用隔离浏览器打开对照站点;网址里的 {ip} 会换成当前出口 IP
 
 槽位与出口
   切换账号会连同 Claude Code 的 ~/.claude 一起换;出口可以单独声明:
@@ -10285,6 +10429,8 @@ case "$operation" in
     announcements) announcements_check "${2:-}" ;;  # 公告:check [--force] / read
     update-app) live_guard "更新 App(会重启 App 与守护)" || exit 2; app_self_update "manual" "${2:-}" ;;  # App 自更新:[] 或 --check
     open-safe) open_safe "${2:-}" ;;
+    open-purity-site) open_purity_site "${2:-}" ;;
+    purity-sites) "$0" _support purity-sites "${2:-}" ;;
     cli-info) cli_info ;;
     snapshot-export) snapshot_export "${2:-}" "${3:-}" "${4:-}" ;;
     snapshot-import) snapshot_import "${2:-}" "${3:-}" "${4:-}" ;;
@@ -10305,7 +10451,7 @@ case "$operation" in
     *) rc=$? ;;
 esac
 case "$operation" in
-    get-check-config|set-check-config|export-diagnostics) ;;
+    get-check-config|set-check-config|export-diagnostics|purity-sites) ;;
     *) log_result "$started_at" "$operation" "$rc" "$summary" ;;
 esac
 exit "$rc"

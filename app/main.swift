@@ -3,6 +3,7 @@ import AppKit
 import Combine
 import UniformTypeIdentifiers
 import CryptoKit
+import WebKit
 
 // MARK: - 模型
 
@@ -60,6 +61,82 @@ struct CheckRow: Identifiable {
     let canDisable: Bool
     var state: RowState = .pending
     var detail: String = ""
+}
+
+/// 纯净度对照网站（checks.json 的 purity_sites；内置默认列表由核心提供）。
+/// 只用于人工打开对照，不抓取、不解析、不参与判定。
+struct PuritySite: Identifiable, Equatable {
+    let name: String
+    let url: String
+    var id: String { url }
+}
+
+/// 对照网址的规范化 / 校验 / {ip} 替换。与核心脚本 validate_purity_sites、
+/// purity_site_url 的口径保持一致：只收 http/https，只认 {ip} 占位符。
+enum PurityLink {
+    static let maxSites = 12
+
+    static func normalizedTemplate(_ raw: String) -> String? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.count <= 512 else { return nil }
+        if text.hasPrefix("//") { text = "https:" + text }
+        if let marker = text.range(of: "://") {
+            let scheme = text[..<marker.lowerBound].lowercased()
+            guard scheme == "http" || scheme == "https" else { return nil }
+            text = scheme + text[marker.lowerBound...]
+        } else {
+            // 没写 scheme 默认补 https://；但 host:port 以外带冒号的前缀
+            // （javascript: / data: / mailto: 之类）直接拒绝，不能包装成 https 域名。
+            let head = text.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+            if let colon = head.firstIndex(of: ":") {
+                let port = head[head.index(after: colon)...]
+                guard !port.isEmpty, port.allSatisfy({ $0.isNumber }) else { return nil }
+            }
+            text = "https://" + text
+        }
+        guard text.unicodeScalars.allSatisfy({
+            $0.value >= 32 && $0.value != 127 && !CharacterSet.whitespaces.contains($0)
+        }) else { return nil }
+        let bare = text.replacingOccurrences(of: "{ip}", with: "")
+        if bare.contains("{") || bare.contains("}") { return nil }
+        guard let comps = URLComponents(string: bare),
+              let scheme = comps.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = comps.host, !host.isEmpty,
+              comps.user == nil, comps.password == nil else { return nil }
+        return text
+    }
+
+    static func nameFor(_ raw: String) -> String {
+        let template = normalizedTemplate(raw) ?? raw
+        let bare = template.replacingOccurrences(of: "{ip}", with: "")
+        if let host = URLComponents(string: bare)?.host {
+            let clean = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+            if !clean.isEmpty { return String(clean.prefix(40)) }
+        }
+        return String(template.prefix(40))
+    }
+
+    /// 把模板里的 {ip} 换成当前出口 IP。模板带占位符却拿不到合法 IP 时返回 nil。
+    static func resolved(template: String, ip: String) -> String? {
+        guard normalizedTemplate(template) != nil else { return nil }
+        let trimmmedIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasPlaceholder = template.contains("{ip}")
+        if hasPlaceholder {
+            guard !trimmmedIP.isEmpty, trimmmedIP.unicodeScalars.allSatisfy({
+                ($0.value >= 48 && $0.value <= 57)      // 0-9
+                    || ($0.value >= 65 && $0.value <= 70) // A-F
+                    || ($0.value >= 97 && $0.value <= 102) // a-f
+                    || $0.value == 58 || $0.value == 46     // : .
+            }) else { return nil }
+        }
+        let text = hasPlaceholder
+            ? template.replacingOccurrences(of: "{ip}", with: trimmmedIP)
+            : template
+        guard let comps = URLComponents(string: text),
+              let scheme = comps.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = comps.host, !host.isEmpty else { return nil }
+        return text
+    }
 }
 
 enum Phase { case checking, ready, failed, switching, done, fixing }
@@ -617,6 +694,13 @@ final class VM: ObservableObject {
     @Published var appAutoUpdate = true
     @Published var settingsMessage = ""
     @Published private(set) var settingsBusy = false
+    /// IP 纯净度的对照网站（checks.json 的 purity_sites）。读写只走核心脚本：
+    /// 校验、默认列表、{ip} 替换口径都归核心，界面不另起一套。
+    @Published var puritySites: [PuritySite] = []
+    /// 核心是否支持 purity_sites（新 App + 旧核心时为 false，界面给出升级提示）。
+    @Published private(set) var puritySitesSupported = false
+    @Published private(set) var puritySitesBusy = false
+    @Published var puritySitesMessage = ""
     /// 只读节点扫描的结果。不放进 isBusy:扫描期间巡检照常驻守,界面也
     /// 不该把「重新检查 / 修复 / 切换」全锁住 —— 这一路本来就没有副作用。
     @Published private(set) var nodeScanBusy = false
@@ -2553,6 +2637,113 @@ final class VM: ObservableObject {
         settingsMessage = "已恢复默认选项，点击保存后生效"
     }
 
+    // MARK: - IP 纯净度对照网站（checks.json 的 purity_sites）
+
+    func loadPuritySites() {
+        guard !puritySitesBusy, coreAvailable() else { return }
+        puritySitesBusy = true
+        puritySitesMessage = ""
+        run(["get-check-config"]) { [weak self] result in
+            guard let self else { return }
+            self.puritySitesBusy = false
+            guard result.succeeded,
+                  let data = result.output.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data),
+                  let config = object as? [String: Any] else {
+                self.puritySitesMessage = "读取对照网站失败，请重试"
+                return
+            }
+            guard let raw = config["purity_sites"] as? [[String: Any]] else {
+                self.puritySitesSupported = false
+                self.puritySites = []
+                self.puritySitesMessage = "核心脚本版本过旧，更新后可用网站对照"
+                return
+            }
+            self.puritySitesSupported = true
+            self.puritySites = raw.compactMap { item in
+                guard let name = item["name"] as? String, let url = item["url"] as? String else { return nil }
+                return PuritySite(name: name, url: url)
+            }
+        }
+    }
+
+    /// 只改 purity_sites：先读回完整配置，把其它键原样带回再写。
+    /// 不能直接调 saveCheckConfig —— 那会把设置面板里尚未加载的开关一起覆盖。
+    func savePuritySites(_ sites: [PuritySite], completion: ((Bool) -> Void)? = nil) {
+        guard !puritySitesBusy, coreAvailable() else { completion?(false); return }
+        puritySitesBusy = true
+        puritySitesMessage = ""
+        run(["get-check-config"]) { [weak self] result in
+            guard let self else { completion?(false); return }
+            guard result.succeeded,
+                  let data = result.output.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data),
+                  let config = object as? [String: Any] else {
+                self.puritySitesBusy = false
+                self.puritySitesMessage = "读取检查设置失败，请重试"
+                completion?(false)
+                return
+            }
+            let payload: [String: Any] = [
+                "disabled": (config["disabled"] as? [String]) ?? [],
+                "allowOptionalFailures": (config["allowOptionalFailures"] as? Bool) ?? false,
+                "logging": (config["logging"] as? Bool) ?? true,
+                "strict": (config["strict"] as? [String]) ?? [],
+                "app_auto_update": (config["app_auto_update"] as? Bool) ?? true,
+                "purity_sites": sites.map { ["name": $0.name, "url": $0.url] },
+            ]
+            guard let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+                  let json = String(data: jsonData, encoding: .utf8) else {
+                self.puritySitesBusy = false
+                self.puritySitesMessage = "保存对照网站失败"
+                completion?(false)
+                return
+            }
+            self.run(["set-check-config", json]) { res in
+                self.puritySitesBusy = false
+                if res.succeeded {
+                    self.puritySites = sites
+                    self.puritySitesMessage = ""
+                } else {
+                    self.puritySitesMessage = "保存对照网站失败：\(res.output)"
+                }
+                completion?(res.succeeded)
+            }
+        }
+    }
+
+    func restoreDefaultPuritySites() {
+        guard !puritySitesBusy, coreAvailable() else { return }
+        puritySitesBusy = true
+        puritySitesMessage = ""
+        run(["purity-sites", "--defaults"]) { [weak self] result in
+            guard let self else { return }
+            guard result.succeeded,
+                  let data = result.output.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data),
+                  let raw = object as? [[String: Any]] else {
+                self.puritySitesBusy = false
+                self.puritySitesMessage = "恢复默认站点失败，请重试"
+                return
+            }
+            let defaults = raw.compactMap { item -> PuritySite? in
+                guard let name = item["name"] as? String, let url = item["url"] as? String else { return nil }
+                return PuritySite(name: name, url: url)
+            }
+            self.puritySitesBusy = false
+            self.savePuritySites(defaults)
+        }
+    }
+
+    /// 在一次性隔离浏览器里打开对照页（核心 open-safe：临时 profile、关窗销毁）。
+    /// 内嵌 WKWebView 被站点挡住/加载失败时作为备选。
+    func openSafeURL(_ url: String, completion: @escaping (Bool, String) -> Void) {
+        guard coreAvailable() else { completion(false, "核心脚本不可用"); return }
+        run(["open-safe", url], timeout: 25) { result in
+            completion(result.succeeded, result.output)
+        }
+    }
+
     func exportDiagnostics() {
         guard !settingsBusy, coreAvailable() else { return }
         let panel = NSSavePanel()
@@ -3910,6 +4101,7 @@ struct ContentView: View {
     @State private var showFingerprint = false
     @State private var showAIPrompt = false
     @State private var showHistory = false
+    @State private var showPurity = false
     /// `--latency` 直接打开洞察窗,只为了截图/回归时不用手点。
     @State private var showLatency = CommandLine.arguments.contains("--latency")
     @State private var hoveredRow: String?
@@ -3956,6 +4148,7 @@ struct ContentView: View {
         .sheet(isPresented: $showFingerprint) { FingerprintView(text: vm.fingerprint) }
         .sheet(isPresented: $showHistory) { IncidentHistorySheet(vm: vm) }
         .sheet(isPresented: $showLatency) { LatencyInsightSheet(vm: vm) }
+        .sheet(isPresented: $showPurity) { PuritySheet(vm: vm, exitIP: exitIP) }
         .sheet(isPresented: $vm.showNodeScan) { NodeScanSheet(vm: vm) }
     }
 
@@ -5252,6 +5445,23 @@ struct ContentView: View {
                 // 对勾会被拽到行名后面（实测 x=238，而值在 x=518）。
                 Spacer(minLength: 8)
 
+                // IP 纯净度的「网站对照」入口：行内只出现一次，和结论并排。
+                // 外部网站只供人工对照，不抓取、不解析、不改变本行判定。
+                if row.name == "IP 纯净度" && !vm.isBusy {
+                    Button { showPurity = true } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.system(size: 11, weight: .medium))
+                            Text("对照")
+                                .font(Type.labelFont)
+                        }
+                        .foregroundColor(ClaudeTheme.brandText)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("打开外部检测网站，对照当前出口 IP 的检测结果")
+                }
+
                 // 行尾「结论」——一张清单一列扫过去，右端必须每行都有东西，
                 // 而且只有三种形态：读数（14pt 灰）／对勾（符号）／动作（修复·24h）。
                 //
@@ -6022,6 +6232,484 @@ struct NodeScanSheet: View {
         .padding(20)
         .frame(width: 620, height: 430)
         .background(ClaudeTheme.bgTop)
+    }
+}
+
+// MARK: - IP 纯净度 · 网站对照
+
+struct PurityWebTarget: Identifiable {
+    let id = UUID()
+    let name: String
+    let url: URL
+}
+
+/// 内嵌对照页的临时会话控制器：nonPersistent 数据存储、不继承任何系统浏览器会话。
+final class PurityWebController: NSObject, ObservableObject, WKNavigationDelegate {
+    let webView: WKWebView
+    @Published var title: String = ""
+    @Published var address: String = ""
+    @Published var isLoading = false
+    @Published var canGoBack = false
+    @Published var canGoForward = false
+    @Published var errorText: String = ""
+    private var observations: [NSKeyValueObservation] = []
+
+    override init() {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        webView = WKWebView(frame: .zero, configuration: config)
+        super.init()
+        webView.navigationDelegate = self
+        observations = [
+            webView.observe(\.title, options: [.new]) { [weak self] web, _ in
+                let value = web.title ?? ""
+                DispatchQueue.main.async { self?.title = value }
+            },
+            webView.observe(\.url, options: [.new]) { [weak self] web, _ in
+                let value = web.url?.absoluteString ?? ""
+                DispatchQueue.main.async { self?.address = value }
+            },
+            webView.observe(\.isLoading, options: [.new]) { [weak self] web, _ in
+                let value = web.isLoading
+                DispatchQueue.main.async { self?.isLoading = value }
+            },
+            webView.observe(\.canGoBack, options: [.new]) { [weak self] web, _ in
+                let value = web.canGoBack
+                DispatchQueue.main.async { self?.canGoBack = value }
+            },
+            webView.observe(\.canGoForward, options: [.new]) { [weak self] web, _ in
+                let value = web.canGoForward
+                DispatchQueue.main.async { self?.canGoForward = value }
+            },
+        ]
+    }
+
+    deinit { observations.forEach { $0.invalidate() } }
+
+    func load(_ url: URL) {
+        errorText = ""
+        title = ""
+        address = url.absoluteString
+        canGoBack = false
+        canGoForward = false
+        webView.load(URLRequest(url: url))
+    }
+
+    func reload() {
+        errorText = ""
+        if webView.url != nil { webView.reload() }
+    }
+
+    func goBack() { webView.goBack() }
+    func goForward() { webView.goForward() }
+
+    /// 离开页面或关闭面板时清空本次临时会话的数据。
+    func reset() {
+        webView.stopLoading()
+        webView.loadHTMLString("", baseURL: nil)
+        title = ""
+        address = ""
+        errorText = ""
+        isLoading = false
+        canGoBack = false
+        canGoForward = false
+        WKWebsiteDataStore.nonPersistent().removeData(
+            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast
+        ) {}
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        errorText = ""
+        let value = webView.url?.absoluteString ?? ""
+        if address != value { address = value }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        report(error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        report(error)
+    }
+
+    private func report(_ error: Error) {
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+        errorText = "页面加载失败：\(error.localizedDescription)"
+    }
+}
+
+struct PurityWebView: NSViewRepresentable {
+    let controller: PurityWebController
+    func makeNSView(context: Context) -> WKWebView { controller.webView }
+    func updateNSView(_ nsView: WKWebView, context: Context) {}
+}
+
+struct PuritySheet: View {
+    @ObservedObject var vm: VM
+    let exitIP: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var draftName = ""
+    @State private var draftURL = ""
+    @State private var formError = ""
+    @State private var active: PurityWebTarget?
+    @State private var externalNote = ""
+    @State private var externalNoteIsError = false
+    @StateObject private var browser = PurityWebController()
+
+    private var purityRow: CheckRow? { vm.rows.first { $0.name == "IP 纯净度" } }
+
+    private var stateWord: String {
+        guard let row = purityRow else { return "尚未检查" }
+        switch row.state {
+        case .pending: return "检查中"
+        case .ok: return "通过"
+        case .warn: return "提示"
+        case .fail: return "未通过"
+        case .skip: return "已跳过"
+        case .config: return "待配置"
+        }
+    }
+
+    private var stateColor: Color {
+        guard let row = purityRow else { return ClaudeTheme.faint }
+        switch row.state {
+        case .ok: return ClaudeTheme.ok
+        case .warn, .config: return ClaudeTheme.warn
+        case .fail: return ClaudeTheme.bad
+        case .pending, .skip: return ClaudeTheme.faint
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            ClaudeBackground()
+            VStack(alignment: .leading, spacing: 12) {
+                if let target = active {
+                    browserHeader(target)
+                    browserBody
+                } else {
+                    listHeader
+                    ScrollView(.vertical, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            verdictCard
+                            sitesCard
+                            addCard
+                        }
+                    }
+                }
+            }
+            .padding(20)
+        }
+        .frame(width: 780, height: 650)
+        .onAppear { vm.loadPuritySites() }
+        .onDisappear { browser.reset() }
+    }
+
+    // MARK: 列表页
+
+    private var listHeader: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("IP 纯净度 · 网站对照").font(Type.titleFont).foregroundColor(ClaudeTheme.ink)
+                Text("自动判定为主；外部网站只作人工对照，不抓取、不参与判定")
+                    .font(Type.microFont).foregroundColor(ClaudeTheme.muted)
+            }
+            Spacer()
+            Button("关闭") { dismiss() }
+                .buttonStyle(.borderedProminent).tint(ClaudeTheme.terracottaDeep)
+        }
+    }
+
+    private var verdictCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("本机判定").font(Type.labelFont).foregroundColor(ClaudeTheme.ink)
+                    Text(stateWord).font(Type.microLabelFont).foregroundColor(stateColor)
+                    Spacer()
+                    Text(exitIP.isEmpty ? "当前出口 IP：未取到" : "当前出口 IP：\(exitIP)")
+                        .font(Type.microFont)
+                        .foregroundColor(ClaudeTheme.muted)
+                        .monospacedDigit()
+                        .textSelection(.enabled)
+                }
+                if let detail = purityRow?.detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(Type.bodyFont)
+                        .foregroundColor(ClaudeTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                } else {
+                    Text("还没有纯净度结果，先在主界面运行一次检查。")
+                        .font(Type.bodyFont).foregroundColor(ClaudeTheme.faint)
+                }
+                Text("各站点的分数/风控值口径不同，只适合人工对照；对照页只带当前出口 IP 打开，结果不会写回本机判定。")
+                    .font(Type.microFont)
+                    .foregroundColor(ClaudeTheme.faint)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(14)
+        }
+    }
+
+    private var sitesCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("对照网站").font(Type.labelFont).foregroundColor(ClaudeTheme.ink)
+                    if vm.puritySitesBusy { SpinRing(size: 11, lineWidth: 1.4) }
+                    Spacer()
+                    Button("恢复默认") { vm.restoreDefaultPuritySites() }
+                        .buttonStyle(.plain)
+                        .font(Type.microLabelFont)
+                        .foregroundColor(vm.puritySitesBusy || !vm.puritySitesSupported
+                                         ? ClaudeTheme.faint : ClaudeTheme.brandText)
+                        .disabled(vm.puritySitesBusy || !vm.puritySitesSupported)
+                        .help("恢复内置的默认对照站点（不影响其它检查设置）")
+                }
+                if !vm.puritySitesSupported {
+                    Text(vm.puritySitesBusy || vm.puritySitesMessage.isEmpty
+                         ? "正在读取对照网站…" : vm.puritySitesMessage)
+                        .font(Type.microFont).foregroundColor(ClaudeTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if vm.puritySites.isEmpty {
+                    Text("列表为空。可在下方添加自己的检测网站，或点「恢复默认」找回内置站点。")
+                        .font(Type.microFont).foregroundColor(ClaudeTheme.muted)
+                } else {
+                    VStack(spacing: 6) {
+                        ForEach(vm.puritySites) { site in siteRow(site) }
+                    }
+                }
+                if vm.puritySitesSupported && !vm.puritySitesMessage.isEmpty {
+                    Text(vm.puritySitesMessage)
+                        .font(Type.microFont).foregroundColor(ClaudeTheme.warn)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    private func siteRow(_ site: PuritySite) -> some View {
+        HStack(spacing: 8) {
+            Button { open(site) } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(ClaudeTheme.brandText)
+                        .frame(width: 18)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(site.name).font(Type.labelFont).foregroundColor(ClaudeTheme.ink)
+                        Text(site.url)
+                            .font(Type.microFont)
+                            .foregroundColor(ClaudeTheme.faint)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(ClaudeTheme.faint)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(vm.puritySitesBusy)
+            .help("在应用内临时会话窗口中打开（页面会显示当前出口 IP）")
+            Button {
+                vm.savePuritySites(vm.puritySites.filter { $0.id != site.id })
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(ClaudeTheme.faint)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(vm.puritySitesBusy)
+            .help("从对照列表移除（不影响自动判定）")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: Geo.controlRadius, style: .continuous)
+                        .fill(ClaudeTheme.inset))
+    }
+
+    private var addCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("添加自定义网站").font(Type.labelFont).foregroundColor(ClaudeTheme.ink)
+                Text("粘贴任意检测网站网址；用 {ip} 代表当前出口 IP（例如 https://example.com/?ip={ip}），不写占位符就原样打开。保存后下次一键打开。")
+                    .font(Type.microFont).foregroundColor(ClaudeTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    TextField("名称（选填）", text: $draftName)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 150)
+                    TextField("https://example.com/ip/{ip}", text: $draftURL)
+                        .textFieldStyle(.roundedBorder)
+                    Button("添加并打开") { addDraft() }
+                        .buttonStyle(.bordered)
+                        .disabled(vm.puritySitesBusy || !vm.puritySitesSupported)
+                }
+                if !formError.isEmpty {
+                    Text(formError)
+                        .font(Type.microFont).foregroundColor(ClaudeTheme.error)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    private func addDraft() {
+        formError = ""
+        guard vm.puritySitesSupported else {
+            formError = vm.puritySitesMessage.isEmpty ? "核心脚本版本过旧，更新后可用网站对照" : vm.puritySitesMessage
+            return
+        }
+        guard let template = PurityLink.normalizedTemplate(draftURL) else {
+            formError = "请输入 http/https 网址，只能用 {ip} 作占位符"
+            return
+        }
+        if vm.puritySites.contains(where: { $0.url == template }) {
+            formError = "这个网址已在对照列表中"
+            return
+        }
+        if vm.puritySites.count >= PurityLink.maxSites {
+            formError = "对照网站最多 \(PurityLink.maxSites) 个，先移除一个再添加"
+            return
+        }
+        let trimmedName = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmedName.isEmpty ? PurityLink.nameFor(template) : String(trimmedName.prefix(40))
+        let site = PuritySite(name: name, url: template)
+        vm.savePuritySites(vm.puritySites + [site]) { ok in
+            guard ok else { return }
+            draftName = ""
+            draftURL = ""
+            if let text = PurityLink.resolved(template: site.url, ip: exitIP),
+               let url = URL(string: text) {
+                openTarget(PurityWebTarget(name: site.name, url: url))
+            } else if site.url.contains("{ip}") {
+                formError = "已保存；但未取到当前出口 IP，暂时无法打开这个带 {ip} 的站点"
+            }
+        }
+    }
+
+    private func open(_ site: PuritySite) {
+        formError = ""
+        guard let text = PurityLink.resolved(template: site.url, ip: exitIP),
+              let url = URL(string: text) else {
+            formError = site.url.contains("{ip}")
+                ? "未取到当前出口 IP，无法打开带 {ip} 的站点；请确认代理在线并重新检查"
+                : "网址无效：\(site.url)"
+            return
+        }
+        openTarget(PurityWebTarget(name: site.name, url: url))
+    }
+
+    // MARK: 内嵌浏览
+
+    private func openTarget(_ target: PurityWebTarget) {
+        externalNote = ""
+        externalNoteIsError = false
+        active = target
+        browser.load(target.url)
+    }
+
+    private func closeBrowser() {
+        active = nil
+        externalNote = ""
+        externalNoteIsError = false
+        browser.reset()
+    }
+
+    private func browserHeader(_ target: PurityWebTarget) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button { closeBrowser() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold))
+                        Text("返回对照").font(Type.labelFont)
+                    }
+                    .foregroundColor(ClaudeTheme.brandText)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Text(target.name).font(Type.titleFont).foregroundColor(ClaudeTheme.ink).lineLimit(1)
+                if browser.isLoading { SpinRing(size: 11, lineWidth: 1.4) }
+                Spacer()
+                Button { browser.goBack() } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.bordered).controlSize(.small)
+                .disabled(!browser.canGoBack)
+                .help("后退")
+                Button { browser.goForward() } label: {
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.bordered).controlSize(.small)
+                .disabled(!browser.canGoForward)
+                .help("前进")
+                Button("重新载入") { browser.reload() }
+                    .buttonStyle(.bordered).controlSize(.small)
+                Button("用隔离浏览器打开") { openExternally(target) }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .help("复用核心脚本 open-safe：一次性临时 profile 的 Chrome/Chromium/Edge/Brave")
+                Button("关闭") { dismiss() }
+                    .buttonStyle(.borderedProminent).tint(ClaudeTheme.terracottaDeep)
+            }
+            Text(browser.address.isEmpty ? target.url.absoluteString : browser.address)
+                .font(Type.microMono).foregroundColor(ClaudeTheme.muted)
+                .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            if !externalNote.isEmpty {
+                Text(externalNote)
+                    .font(Type.microFont)
+                    .foregroundColor(externalNoteIsError ? ClaudeTheme.warn : ClaudeTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var browserBody: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !browser.errorText.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundColor(ClaudeTheme.warn)
+                        .padding(.top, 1)
+                    Text(browser.errorText + "。可点「重新载入」，或改用隔离浏览器打开。")
+                        .font(Type.microFont).foregroundColor(ClaudeTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            PurityWebView(controller: browser)
+                .frame(minWidth: 400, minHeight: 360)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: Geo.innerRadius, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: Geo.innerRadius, style: .continuous)
+                            .stroke(ClaudeTheme.hairline, lineWidth: 1))
+            Text("临时会话：不继承系统浏览器 Cookies，关闭本窗口即销毁。页面走当前代理出口（\(exitIP.isEmpty ? "出口 IP 未取到" : exitIP)）；如页面显示的 IP 不一致，先重新检查确认代理在线。")
+                .font(Type.microFont).foregroundColor(ClaudeTheme.faint)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func openExternally(_ target: PurityWebTarget) {
+        let raw = browser.address.isEmpty ? target.url.absoluteString : browser.address
+        externalNote = "正在打开隔离浏览器…"
+        externalNoteIsError = false
+        vm.openSafeURL(raw) { ok, output in
+            if ok {
+                externalNote = "已在一次性隔离浏览器打开（临时 profile，窗口关闭后销毁）"
+                externalNoteIsError = false
+            } else {
+                externalNote = output.isEmpty ? "打开隔离浏览器失败" : output
+                externalNoteIsError = true
+            }
+        }
     }
 }
 

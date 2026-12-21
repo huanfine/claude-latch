@@ -123,6 +123,14 @@
 
 分数与「能不能开」会背离：65 分的代理/VPN 节点会被硬门槛排除，49 分的机房节点反而可用。`node-scan` 报告会逐条写出排除原因。
 
+### 网站对照（人工复核）
+
+纯净度详情多了「对照」入口：把当前出口 IP 填进检测网站，在应用内的临时会话窗口（`WKWebView`，不继承系统浏览器 Cookies，关闭即销毁）里打开，供人工复核。
+
+- **默认站点开箱即用**：`ip.net.coffee` / `ping0.cc` / `scamalytics` / `ipinfo`；也支持自定义网址（用 `{ip}` 代表当前出口 IP，例如 `https://example.com/?ip={ip}`），保存在 `~/.claude-switcher/checks.json` 的 `purity_sites`（只收 http/https，只认 `{ip}` 占位符，最多 12 个，可恢复默认）。
+- **只打开页面，不抓取、不解析、不写回判定**：外部站点多为 JS 渲染、有反爬，且分数口径不同（风控值 / 欺诈分 / Trust Score），结果只适合人工对照。
+- 终端：`purity-sites` 列出站点；`open-purity-site <站点名|网址>` 复用 `open-safe` 的一次性隔离浏览器打开。
+
 ### 节点治理
 
 只读扫描当前控路 Selector 的候选节点并排名，按纯净度给出结论，不切节点、不动守护、不写 `iphistory`。
@@ -362,6 +370,8 @@ shasum -a 256 ~/.local/bin/claude-switch.sh   # 与仓库 SHA256SUMS 核对
 | `cli-info` | Claude Code CLI 只读体检（版本 / 安装方式 / 多份冲突） |
 | `diagnose-proxy --proxy URL` | 独立代理传输诊断 |
 | `open-safe <url>` | 一次性隔离浏览器打开链接，窗口关闭即销毁临时 profile |
+| `purity-sites [--json\|--defaults]` | 列出 IP 纯净度对照站点（内置默认 + 自定义） |
+| `open-purity-site <站点名\|网址>` | 用隔离浏览器打开对照站点，`{ip}` 替换为当前出口 IP |
 | `snapshot-export <槽位> <file>` / `snapshot-import <file> <槽位>` | 账号快照导出 / 导入 |
 | `export-diagnostics <file>` | 脱敏诊断包 |
 | `get-check-config` / `set-check-config <json>` | 读取 / 修改检查项开关 |
@@ -374,7 +384,7 @@ shasum -a 256 ~/.local/bin/claude-switch.sh   # 与仓库 SHA256SUMS 核对
 | 文件 | 作用 | 键 |
 |---|---|---|
 | `~/.claude-switcher/env.json` | 环境层。安装器用 `env-set` 写入，运行期只读 | `proxy_mode` / `proxy_group` / `country` / `timezone` / `locale` / `clash_dir` / `fake_ip_range` |
-| `~/.claude-switcher/checks.json` | 检查项开关 | `disabled`（关闭的项）/ `strict`（升为硬门槛的项）/ `allowOptionalFailures` / `logging` / `app_auto_update` |
+| `~/.claude-switcher/checks.json` | 检查项开关 | `disabled`（关闭的项）/ `strict`（升为硬门槛的项）/ `allowOptionalFailures` / `logging` / `app_auto_update` / `purity_sites`（纯净度对照站点） |
 | `/Library/Application Support/claude-switcher/tz-target` | root 巡检的时区目标 | 由 `fix` / `set-region` 原子发布（root:wheel 644） |
 
 两条纪律：**环境值不要写进代码**（改 `env.json` 用 `env-set`，不要 `sed` 改脚本）；**`env.json` 损坏时核心会直接 fail**，因为环境值错会把规则写进错误的代理组——这时用 `env-set` 重建。

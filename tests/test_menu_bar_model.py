@@ -73,6 +73,10 @@ SCENARIOS = (
     # 什么都没更新不要重启、本机领先远端不算可更新
     "updated_core_survives_bundled_resync", "manual_update_core_only_is_honest_about_app",
     "manual_update_with_nothing_changed_needs_no_restart", "local_ahead_core_is_not_an_update",
+    # IP 纯净度网站对照：网址校验与 {ip} 替换、purity_sites 读写/恢复默认/旧核心提示、
+    # open-safe 调用（只测假核心，不启动真实浏览器、不访问网络）。
+    "purity_link_normalization", "purity_sites_round_trip",
+    "purity_sites_old_core_message", "purity_open_safe_invocation",
 )
 
 
@@ -96,7 +100,7 @@ class MenuBarModelTests(unittest.TestCase):
              "-module-cache-path", str(Path(cls.build.name) / "module-cache"),
              str(PROJECT / "app/main.swift"),
              str(PROJECT / "tests/MenuBarModelTests.swift"),
-             "-o", str(cls.binary), "-framework", "SwiftUI", "-framework", "AppKit"],
+             "-o", str(cls.binary), "-framework", "SwiftUI", "-framework", "AppKit", "-framework", "WebKit"],
             cwd=PROJECT, capture_output=True, text=True, timeout=180,
         )
         if result.returncode:

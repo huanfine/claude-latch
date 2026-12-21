@@ -53,7 +53,7 @@ for SLICE in arm64 x86_64; do
         -target "$SLICE-apple-macos13.0" \
         "$ROOT/app/main.swift" \
         -o "$WORK/bin/ClaudeSwitcher-$SLICE" \
-        -framework SwiftUI -framework AppKit
+        -framework SwiftUI -framework AppKit -framework WebKit
     done
 /usr/bin/lipo -create "$WORK/bin/ClaudeSwitcher-arm64" "$WORK/bin/ClaudeSwitcher-x86_64" \
     -output "$APP/Contents/MacOS/ClaudeSwitcher"
@@ -88,6 +88,10 @@ cat > "$APP/Contents/Info.plist" <<EOF
 	<key>LSMinimumSystemVersion</key><string>13.0</string>
 	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key><true/>
+	</dict>
 	<key>LSUIElement</key><true/>
 	<key>ClaudeSwitcherAutoRelaunch</key><true/>
 </dict>
