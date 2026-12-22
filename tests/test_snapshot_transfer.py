@@ -399,7 +399,8 @@ class SnapshotTransferTests(unittest.TestCase):
         self.assertEqual(restored.read_text(encoding="utf-8"), "account-A")
 
     def test_wrong_password_leaves_no_snapshot(self):
-        self.assertEqual(self.export().returncode, 0)
+        exported = self.export()
+        self.assertEqual(exported.returncode, 0, exported.stdout + exported.stderr)
         home2 = self.root / "home2"
         (home2 / ".claude-switcher" / "accounts").mkdir(parents=True)
         result = self.run_core("snapshot-import", str(self.image), "A",
@@ -422,8 +423,38 @@ class SnapshotTransferTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((home2 / ".claude-switcher" / "accounts" / "A").exists())
 
+    def test_verify_failure_falls_back_to_authenticated_archive(self):
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        fake = bin_dir / "hdiutil"
+        fake.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"create\" ]; then\n"
+            "  for last do :; done\n"
+            "  printf 'not-a-dmg' > \"$last\"\n"
+            "  exit 0\n"
+            "fi\n"
+            "exit 1\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        exported = self.run_core(
+            "snapshot-export", "A", str(self.image), "--password-stdin",
+            password=PASSWORD,
+            extra_env={"PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"},
+        )
+        self.assertEqual(exported.returncode, 0, exported.stdout + exported.stderr)
+        self.assertTrue(self.image.read_bytes().startswith(ARCHIVE_MAGIC))
+        home2 = self.root / "home2"
+        (home2 / ".claude-switcher" / "accounts").mkdir(parents=True)
+        imported = self.import_into("A", home=home2)
+        self.assertEqual(imported.returncode, 0, imported.stdout + imported.stderr)
+        restored = home2 / ".claude-switcher" / "accounts" / "A" / "sub" / "marker.txt"
+        self.assertEqual(restored.read_text(encoding="utf-8"), "account-a")
+
     def test_account_mismatch_is_rejected(self):
-        self.assertEqual(self.export().returncode, 0)
+        exported = self.export()
+        self.assertEqual(exported.returncode, 0, exported.stdout + exported.stderr)
         home2 = self.root / "home2"
         (home2 / ".claude-switcher" / "accounts").mkdir(parents=True)
         result = self.run_core("snapshot-import", str(self.image), "B",
@@ -432,7 +463,8 @@ class SnapshotTransferTests(unittest.TestCase):
         self.assertFalse((home2 / ".claude-switcher" / "accounts" / "B").exists())
 
     def test_existing_target_is_not_overwritten(self):
-        self.assertEqual(self.export().returncode, 0)
+        exported = self.export()
+        self.assertEqual(exported.returncode, 0, exported.stdout + exported.stderr)
         (self.accounts / "B").mkdir()
         result = self.import_into("B")
         self.assertNotEqual(result.returncode, 0)

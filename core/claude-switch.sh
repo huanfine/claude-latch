@@ -8330,9 +8330,8 @@ EOF
             fi
         fi
     fi
-    rm -rf "$stage"
     if [ "$created" != 1 ]; then
-        rm -f "$errlog"; unset pass pass2
+        rm -rf "$stage"; rm -f "$errlog"; unset pass pass2
         echo "FAIL:创建加密镜像失败${primary_err:+ (直接创建: $primary_err)}${fallback_err:+ (降级创建: $fallback_err)}"
         return 1
     fi
@@ -8342,10 +8341,19 @@ EOF
         if ! printf '%s\n' "$pass" | _snapshot_timeout "$tmo" hdiutil verify -stdinpass "$out" \
             >/dev/null 2>"${errlog:-/dev/null}"; then
             verify_err=$(_snapshot_err "$errlog")
-            rm -f "$out" "$errlog"; unset pass pass2
-            echo "FAIL:镜像校验失败${verify_err:+ ($verify_err)}"; return 1
+            rm -f "$out"
+            # 某些 macOS/CI 环境上 create 返回 0 却没产出可校验镜像；这时同样
+            # 走不依赖 DiskImages 的认证归档，不能把一次坏镜像当成导出失败。
+            if _snapshot_archive_write "$stage" "$out" "$pass" "$tmo" && \
+               _snapshot_archive_check "$out" "$pass" "$tmo"; then
+                created=1; archive_backend=1
+            else
+                rm -f "$out" "$errlog"; rm -rf "$stage"; unset pass pass2
+                echo "FAIL:镜像校验失败${verify_err:+ ($verify_err)}"; return 1
+            fi
         fi
     fi
+    rm -rf "$stage"
     rm -f "$errlog"
     unset pass pass2
     chmod 600 "$out"
