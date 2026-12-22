@@ -12,7 +12,7 @@
 
 - **桌面 App**：打包产物改为 `Claude Latch.app`，`CFBundleName` / `CFBundleDisplayName` 为 `Claude Latch`，窗口标题与菜单栏展示全称「Claude Latch 账号环境守卫」；工具栏采用主标题 + 副标题两行排布。
 - **文档与 Web**：README / README.en 改为单一标题（中文 `Claude Latch 账号环境守卫`、英文 `Claude Latch — Account Environment Guard`）；docs 文档地图 / 排障手册 / Web 版检测页 / 历史 Release 标题同步改为 Claude Latch；CLI 与平台脚本中的安装、卸载、诊断提示同步更新。
-- **开源许可**：`LICENSE` 从 MIT 改为 AGPL-3.0-only，与上游自 2026-11-02 起的许可保持一致；README / README.en 许可徽章、来源与许可段、AGENTS 与 Web 页脚同步更新，并注明此前 MIT 版本仍按 MIT 授权。
+- **商业许可**：项目已与上游主线分离，`LICENSE` 改为 **Claude Latch Commercial License**：允许免费安装试用未修改的软件，任何商业用途须获得 huanfine 书面授权，禁止修改代码、创建衍生作品与未经授权再分发；上游 MIT 部分的版权与许可声明保留在新增的 `THIRD_PARTY_NOTICES.md` 并随各平台包分发。README / README.en 许可徽章、来源与许可段、AGENTS 与 Web 页脚同步更新。
 - **GitHub 仓库**：仓库更名为 `huanfine/claude-latch`，Pages 地址改为 `https://huanfine.github.io/claude-latch/`，代码/脚本/文档中的仓库链接与自更新地址同步切换；旧仓库地址由 GitHub 自动重定向。
 - **Windows / Linux**：桌面快捷方式改为 `Claude Latch.lnk`，界面与安装器标题同步；Windows 安装器会清理旧快捷方式。
 - **升级兼容**：`claude-switch.sh`、`~/.claude-switcher/`、bundle id `local.claude-switcher`、可执行文件名 `ClaudeSwitcher`、launchd 标签与发布资产名保持原样；`app_find_bundle` 优先新名并兼容旧 `Claude 环境检查器.app` / `ClaudeSwitcher.app`；旧版经 `update-app` 成功后自动迁移为 `Claude Latch.app` 并清理旧 bundle，自检失败则回滚到原路径。

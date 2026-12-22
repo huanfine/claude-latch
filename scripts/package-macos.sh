@@ -150,7 +150,7 @@ hdiutil create -quiet -volname "$APP_NAME" -srcfolder "$DMG_STAGE" \
 echo "==> 生成 installer kit"
 KIT_ROOT="$WORK/$KIT_NAME"
 mkdir -p "$KIT_ROOT"
-for FILE in README.md README.en.md AGENTS.md SECURITY.md LICENSE; do
+for FILE in README.md README.en.md AGENTS.md SECURITY.md LICENSE THIRD_PARTY_NOTICES.md; do
     cp "$ROOT/$FILE" "$KIT_ROOT/"
 done
 for DIR in core daemons installer app; do
@@ -220,7 +220,7 @@ chmod +x "$KIT_ROOT/INSTALL.command" "$KIT_ROOT/installer/install.command" \
          "$KIT_ROOT/scripts/upgrade-core.sh" "$KIT_ROOT/scripts/diagnose-fix.sh" \
          "$KIT_ROOT/scripts/diagnose-install.sh"
 for ITEM in \
-    README.md README.en.md AGENTS.md SECURITY.md LICENSE SHA256SUMS VERSION \
+    README.md README.en.md AGENTS.md SECURITY.md LICENSE THIRD_PARTY_NOTICES.md SHA256SUMS VERSION \
     INSTALL.command README-INSTALL.txt installer/install.command \
     core/claude-switch.sh core/stun-probe.py daemons/claude-bodyguard.sh installer/安装.command \
     installer/bootstrap-root.sh \

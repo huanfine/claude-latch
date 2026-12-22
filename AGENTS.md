@@ -2,7 +2,7 @@
 
 > 这份文件写给 AI Agent。用户把本项目交给你时，请按本文档执行安装与配置。
 > 用户也可以直接把本文件内容粘贴给任意本地模型（Kimi Code / Cursor / Claude Code 等）作为指令。
-> 本项目基于 [YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher) 二次开发。上游自 2026-11-02 起采用 AGPL-3.0-only（此前 MIT 版本仍按 MIT 授权），本仓库采用 AGPL-3.0-only；本文件为当前仓库维护者续写的操作手册。
+> 本项目最初基于 [YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher) 的 MIT 版本，当前已与上游主线分离。本仓库采用 **Claude Latch Commercial License**：允许免费试用未修改的软件，商业用途须获得 huanfine 书面授权，禁止修改代码与未经授权再分发；原上游 MIT 声明保留在 `THIRD_PARTY_NOTICES.md`。本文件为当前仓库维护者续写的操作手册。
 
 ---
 
@@ -174,6 +174,7 @@
 - 展示名统一为 **Claude Latch**，全称 **Claude Latch 账号环境守卫**；桌面 App 为 `Claude Latch.app`，窗口标题用全称，菜单栏 App 标题用全称。
 - 仓库地址统一为 `huanfine/claude-latch`（旧 `huanfine/claude-switcher` 链接由 GitHub 重定向，不要新建同名仓库覆盖该重定向）；CLI `claude-switch.sh`、数据目录 `~/.claude-switcher/`、bundle id `local.claude-switcher`、可执行文件 `ClaudeSwitcher`、launchd 标签 `local.claude-*`、发布资产名 `ClaudeSwitcher-*` 等技术标识不改，避免断掉升级链。
 - `app_find_bundle` 新名优先，旧 `Claude 环境检查器.app` / `ClaudeSwitcher.app` 仍可被发现；`update-app` 成功后迁移到同目录 `Claude Latch.app` 并清理旧 bundle，自检失败回滚到原路径。改这段时必须保留 `tests/test_app_update.py` 的迁移/回滚用例。
+- 许可采用 `LICENSE` 中的 **Claude Latch Commercial License**：免费试用限于非商业评估且不得修改代码，任何商业用途需 huanfine 书面授权；不要改回 MIT / AGPL 等开源许可。上游 MIT 部分的版权与许可文本必须保留在 `THIRD_PARTY_NOTICES.md`，并随 macOS / Windows / Linux 包一起分发。
 
 ## 界面与核心的版本契约（新 App + 旧脚本）
 

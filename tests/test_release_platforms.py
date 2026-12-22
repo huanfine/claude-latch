@@ -28,6 +28,7 @@ WIN_FILES = (
     "AGENTS.md",
     "SECURITY.md",
     "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
 )
 LINUX_FILES = (
     "linux/claude-switch.sh",
@@ -39,6 +40,7 @@ LINUX_FILES = (
     "AGENTS.md",
     "SECURITY.md",
     "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
 )
 LINUX_EXECUTABLES = (
     "linux/claude-switch.sh",

@@ -55,7 +55,7 @@ class BrandNamingTests(unittest.TestCase):
         for rel in ("README.md", "README.en.md"):
             text = read(rel)
             self.assertIn("Claude Latch.app", text)
-            self.assertIn("Claude Latch Contributors", text)
+            self.assertIn("huanfine", text)
             self.assertIn("github.com/huanfine/claude-latch", text)
             self.assertNotIn("github.com/huanfine/claude-switcher", text)
         self.assertIn(FULL, zh)
@@ -79,15 +79,22 @@ class BrandNamingTests(unittest.TestCase):
         self.assertIn('Text="Claude Latch"', win_ui)
         self.assertIn("Claude Latch 账号环境守卫", read("linux/claude-switch.sh"))
 
-    def test_license_uses_agpl(self):
+    def test_license_is_commercial(self):
         license_text = read("LICENSE")
-        self.assertIn("GNU AFFERO GENERAL PUBLIC LICENSE", license_text)
-        self.assertIn("Version 3", license_text)
+        self.assertIn("Claude Latch Commercial License", license_text)
+        self.assertIn("All rights reserved", license_text)
+        self.assertIn("Free Evaluation License", license_text)
+        self.assertIn("Commercial Use Requires Written Authorization", license_text)
+        self.assertIn("No Modification or Derivative Works", license_text)
+        self.assertNotIn("GNU AFFERO GENERAL PUBLIC LICENSE", license_text)
         for rel in ("README.md", "README.en.md"):
             text = read(rel)
-            self.assertIn("License: AGPL-3.0-only", text)
-            self.assertIn("AGPL-3.0-only © 2026 Claude Latch Contributors", text)
-        self.assertIn("AGPL-3.0-only", read("docs/index.html"))
+            self.assertIn("License: Commercial", text)
+            self.assertIn("Claude Latch Commercial License", text)
+            self.assertIn("THIRD_PARTY_NOTICES.md", text)
+        self.assertIn("MIT License", read("THIRD_PARTY_NOTICES.md"))
+        self.assertIn("Claude Switcher Contributors", read("THIRD_PARTY_NOTICES.md"))
+        self.assertIn("Claude Latch Commercial License", read("docs/index.html"))
 
     def test_technical_identifiers_stay_compatible(self):
         core = read("core/claude-switch.sh")

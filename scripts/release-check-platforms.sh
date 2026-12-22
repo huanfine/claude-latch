@@ -64,7 +64,7 @@ WIN_FILES=(
     windows/install.ps1
     windows/claude-bodyguard.ps1
     windows/README.md
-    README.md AGENTS.md SECURITY.md LICENSE VERSION
+    README.md AGENTS.md SECURITY.md LICENSE THIRD_PARTY_NOTICES.md VERSION
 )
 LINUX_FILES=(
     linux/claude-switch.sh
@@ -72,7 +72,7 @@ LINUX_FILES=(
     linux/stun-probe.py
     linux/claude-bodyguard.sh
     linux/README.md
-    README.md AGENTS.md SECURITY.md LICENSE
+    README.md AGENTS.md SECURITY.md LICENSE THIRD_PARTY_NOTICES.md
 )
 
 echo ""

@@ -4,7 +4,7 @@
 
 [中文](README.md) · [Documentation map (中文)](docs/README.md) · [Troubleshooting (中文)](docs/troubleshooting.md) · [Releases](https://github.com/huanfine/claude-latch/releases)
 
-[![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg)](LICENSE)
+[![License: Commercial](https://img.shields.io/badge/License-Commercial-red.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-macOS%2013%2B-blue.svg)]()
 [![Windows](https://img.shields.io/badge/Windows-Beta-lightgrey.svg)](windows/)
 [![Linux](https://img.shields.io/badge/Linux-Beta-lightgrey.svg)](linux/)
@@ -438,6 +438,12 @@ See the **[troubleshooting guide (中文)](docs/troubleshooting.md)** for full s
 
 ## Origin and license
 
-Based on [YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher). Upstream has used AGPL-3.0-only since 2026-11-02; previously released MIT versions remain MIT-licensed and rights already granted are unaffected. The full license text is in [LICENSE](LICENSE). UI rework, expanded checks, node scanning, and documentation maintenance since November 2026 are maintained by huanfine.
+Claude Latch is based on an earlier MIT-licensed version of [YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher). UI rework, expanded checks, node scanning, the mobile app, and documentation maintenance since November 2026 are independently developed by huanfine. The current version is independent of the upstream mainline and is licensed under the **Claude Latch Commercial License** (see [LICENSE](LICENSE)).
 
-AGPL-3.0-only © 2026 Claude Latch Contributors
+- **Free evaluation**: individuals and organizations may install and try unmodified copies for non-commercial evaluation and purchase decisions;
+- **Commercial license required**: any commercial use (resale, distribution, SaaS, integration, internal production use, etc.) requires prior written authorization from huanfine;
+- **No modification or redistribution**: publicly available source code is provided for viewing and evaluation only; you may not modify the code, create derivative works, or distribute unauthorized copies.
+
+The original upstream MIT license and copyright notice are retained in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). For commercial licensing, contact [huanfine](https://github.com/huanfine).
+
+© 2026 huanfine. All rights reserved.
