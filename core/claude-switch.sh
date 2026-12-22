@@ -6865,8 +6865,18 @@ self_update() {
         || ! unzip -q "$tmpd/main.zip" -d "$tmpd" 2>/dev/null; then
         echo "FAIL:下载或解压失败(网络问题,稍后再试)"; rm -rf "$tmpd"; return 1
     fi
-    NEW="$tmpd/claude-switcher-main"
-    if [ ! -f "$NEW/core/claude-switch.sh" ]; then
+    # 解压后的顶层目录名由仓库名决定(GitHub codeload zip 是 <repo>-main/):
+    # 2026-12-22 仓库改名 huanfine/claude-switcher → huanfine/claude-latch 后,
+    # 顶层从 claude-switcher-main/ 变成 claude-latch-main/,写死旧名会直接把
+    # 更新卡在「远程包结构异常」。改为按内容定位含核心脚本的目录,不再依赖仓库名。
+    NEW=""
+    for cand in "$tmpd"/*/; do
+        if [ -f "${cand}core/claude-switch.sh" ]; then
+            NEW="${cand%/}"
+            break
+        fi
+    done
+    if [ -z "$NEW" ] || [ ! -f "$NEW/core/claude-switch.sh" ]; then
         echo "FAIL:远程包结构异常,已中止"; rm -rf "$tmpd"; return 1
     fi
 

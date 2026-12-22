@@ -17,6 +17,7 @@
 - **Windows / Linux**：桌面快捷方式改为 `Claude Latch.lnk`，界面与安装器标题同步；Windows 安装器会清理旧快捷方式。
 - **升级兼容**：`claude-switch.sh`、`~/.claude-switcher/`、bundle id `local.claude-switcher`、可执行文件名 `ClaudeSwitcher`、launchd 标签与发布资产名保持原样；`app_find_bundle` 优先新名并兼容旧 `Claude 环境检查器.app` / `ClaudeSwitcher.app`；旧版经 `update-app` 成功后自动迁移为 `Claude Latch.app` 并清理旧 bundle，自检失败则回滚到原路径。
 - **快照导出稳定性**：`hdiutil create` 返回成功但 `verify` 失败时，清理坏镜像并改用加密认证归档导出，修复 CI 等环境首次导出偶发失败；新增回归测试。
+- **核心自更新兼容仓库改名**：`self_update` 原来写死解压后的顶层目录 `$tmpd/claude-switcher-main`；仓库改名为 `huanfine/claude-latch` 后 codeload zip 顶层变成 `claude-latch-main/`，1.8.35 已安装核心（以及改名后的 main）点「立即更新」都会报 `FAIL:远程包结构异常,已中止`。现改为按内容定位含 `core/claude-switch.sh` 的顶层目录（兼容改名前后的 zip），`tests/test_self_update.py` 新增 `claude-latch-main/` 顶层目录回归用例。
 - **门禁**：发布门禁新增 App 展示名校验；新增品牌一致性与旧 bundle 迁移/回滚回归测试。
 
 ## v1.8.36-dev（2026-12-21）

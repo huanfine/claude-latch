@@ -325,9 +325,9 @@ class SelfCheckRegressionTests(unittest.TestCase):
         self.zip_path = self.root / "main.zip"
         self.sums_path = self.root / "SHA256SUMS"
 
-    def serve_remote(self, content):
+    def serve_remote(self, content, top="claude-switcher-main"):
         with zipfile.ZipFile(self.zip_path, "w") as zf:
-            zf.writestr("claude-switcher-main/core/claude-switch.sh", content)
+            zf.writestr(f"{top}/core/claude-switch.sh", content)
         digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
         self.sums_path.write_text(f"{digest}  core/claude-switch.sh\n", encoding="utf-8")
 
@@ -403,6 +403,25 @@ class SelfCheckRegressionTests(unittest.TestCase):
                          "更新没有落地:本地核心应已是远端内容")
         self.assertIn("DNS泄露", combined, "首次检出的 fail 要如实交代,不能静默")
         self.assertFalse(record.exists(), "更新成功后必须清掉回滚痕迹")
+
+    def test_renamed_repo_zip_top_dir_is_accepted(self):
+        """仓库改名后 codeload zip 顶层目录变成 claude-latch-main/,自更新必须照常替换。
+
+        2026-12-22 实测:huanfine/claude-switcher 改名 huanfine/claude-latch 后,
+        self_update 仍写死 $tmpd/claude-switcher-main,更新必报「远程包结构异常」。
+        顶层目录要按内容定位(含 core/claude-switch.sh 的目录),不依赖仓库名。
+        """
+        local = inject_checkdetail(SCRIPT.read_text(encoding="utf-8"), audit_lines())
+        remote = inject_checkdetail(SCRIPT.read_text(encoding="utf-8") + "\n# remote\n",
+                                    audit_lines())
+        self.install_local(local)
+        self.serve_remote(remote, top="claude-latch-main")
+        run = self.run_update()
+        combined = run.stdout + run.stderr + self.update_log()
+        self.assertIn("OK:更新完成", combined, f"改名后的顶层目录不该阻塞更新:{combined}")
+        self.assertNotIn("远程包结构异常", combined)
+        self.assertEqual(self.bin.read_text(encoding="utf-8"), remote,
+                         "仓库改名后的 zip 应正常替换为新核心")
 
     def test_environment_migration_failure_rolls_back(self):
         local = inject_checkdetail(SCRIPT.read_text(encoding="utf-8"), audit_lines())
